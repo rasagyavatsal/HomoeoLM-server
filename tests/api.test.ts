@@ -518,7 +518,7 @@ describe('web origins', () => {
     createApp({ getService: async () => new StubService(), getWebOrigins: () => webOrigins }, { rateLimiter: null })
 
   it('lets an allowed origin read the response', async () => {
-    const response = await app([ORIGIN, 'https://homeoremedica.web.app']).request('/api/health', { headers: { Origin: ORIGIN } })
+    const response = await app([ORIGIN, 'https://homoeolm.web.app']).request('/api/health', { headers: { Origin: ORIGIN } })
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)

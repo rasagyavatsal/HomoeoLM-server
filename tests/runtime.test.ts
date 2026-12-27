@@ -91,9 +91,9 @@ describe('settings', () => {
   })
 
   it('reads the web origins as a comma-separated list', () => {
-    const settings = loadSettings({ WEB_ORIGINS: 'https://homoeolm.com, https://homeoremedica.web.app,' }, directory)
+    const settings = loadSettings({ WEB_ORIGINS: 'https://homoeolm.com, https://homoeolm.web.app,' }, directory)
 
-    expect(settings.webOrigins).toEqual(['https://homoeolm.com', 'https://homeoremedica.web.app'])
+    expect(settings.webOrigins).toEqual(['https://homoeolm.com', 'https://homoeolm.web.app'])
   })
 
   it('reads the oldest Android build the API serves', () => {

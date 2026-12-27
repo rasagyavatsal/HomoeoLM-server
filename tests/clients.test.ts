@@ -6,15 +6,11 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 
 const CONTRACTS = fileURLToPath(new URL('../src/contracts.ts', import.meta.url))
-const WEB_CONTRACTS_CANDIDATES = [
-  fileURLToPath(new URL('../../HomoeoLM-web/src/web/contracts.ts', import.meta.url)),
-  fileURLToPath(new URL('../../HomeoRemedica-web/src/web/contracts.ts', import.meta.url)),
-]
-const WEB_CONTRACTS = WEB_CONTRACTS_CANDIDATES.find((path) => existsSync(path))
+const WEB_CONTRACTS = fileURLToPath(new URL('../../HomoeoLM-web/src/web/contracts.ts', import.meta.url))
 
-it.skipIf(!WEB_CONTRACTS)(
+it.skipIf(!existsSync(WEB_CONTRACTS))(
   'HomoeoLM-web has the same contracts; run `npm run contracts` there and commit it',
   () => {
-    expect(readFileSync(WEB_CONTRACTS!, 'utf8')).toBe(readFileSync(CONTRACTS, 'utf8'))
+    expect(readFileSync(WEB_CONTRACTS, 'utf8')).toBe(readFileSync(CONTRACTS, 'utf8'))
   },
 )
