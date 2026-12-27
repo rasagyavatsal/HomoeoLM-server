@@ -151,7 +151,7 @@ const config: BillingConfig = {
   webhookSecret: 'whsec_test',
   proProductId: 'pdt_pro_monthly',
   environment: 'test_mode',
-  returnUrl: 'https://homeoremedica.com/billing',
+  returnUrl: 'https://homoeolm.com/billing',
   priceLabel: PRO_PRICE_LABEL,
 }
 
@@ -194,7 +194,7 @@ function setup(options: { chatFailure?: Error | null; emails?: Record<string, st
   const service: ChatHandler = {
     async chat(): Promise<ChatResponse> {
       if (options.chatFailure) throw options.chatFailure
-      return { answer: 'Answer', corpusVersion: 'HomeoLM-1', model: 'test', sources: [] }
+      return { answer: 'Answer', corpusVersion: 'HomoeoLM-1', model: 'test', sources: [] }
     },
     async compact({ history }) {
       if (options.chatFailure) throw options.chatFailure
@@ -237,8 +237,8 @@ describe('billing helpers', () => {
     const fastMsg = quotaExceededDetail('fast', freeStatus)
     expect(deepMsg).not.toMatch(/https?:\/\/|\/billing/i)
     expect(fastMsg).not.toMatch(/https?:\/\/|\/billing/i)
-    expect(deepMsg).toMatch(/visit homeoremedica\.com/i)
-    expect(fastMsg).toMatch(/visit homeoremedica\.com/i)
+    expect(deepMsg).toMatch(/visit homoeolm\.com/i)
+    expect(fastMsg).toMatch(/visit homoeolm\.com/i)
   })
 
   it('normalizes canonical email identities across case, +tags, and Gmail dots/domains', () => {

@@ -14,14 +14,14 @@ describe('settings', () => {
   let directory: string
 
   beforeEach(() => {
-    directory = mkdtempSync(join(tmpdir(), 'HomeoRemedica-'))
+    directory = mkdtempSync(join(tmpdir(), 'HomoeoLM-'))
   })
 
   afterEach(() => {
     rmSync(directory, { recursive: true, force: true })
   })
 
-  it('defaults to HomeoLM-1 models and reads provider keys', () => {
+  it('defaults to HomoeoLM-1 models and reads provider keys', () => {
     const settings = loadSettings(
       {
         OPENROUTER_API_KEY: 'openrouter-key',
@@ -49,12 +49,12 @@ describe('settings', () => {
       dodoWebhookSecret: undefined,
       dodoProProductId: undefined,
       dodoEnvironment: 'test_mode',
-      billingReturnUrl: 'https://homeoremedica.com/billing',
+      billingReturnUrl: 'https://homoeolm.com/billing',
       proPriceLabel: '₹999 / month',
     })
   })
 
-  it('falls back to HOMEOLM_1_* variables and validates MEMO_PARAPHRASES', () => {
+  it('falls back to HOMOEOLM_1_* and legacy HOMEOLM_1_* variables and validates MEMO_PARAPHRASES', () => {
     const settings = loadSettings(
       {
         HOMEOLM_1_EM_MODEL: 'custom/em',
@@ -91,9 +91,9 @@ describe('settings', () => {
   })
 
   it('reads the web origins as a comma-separated list', () => {
-    const settings = loadSettings({ WEB_ORIGINS: 'https://homeoremedica.com, https://homeoremedica.web.app,' }, directory)
+    const settings = loadSettings({ WEB_ORIGINS: 'https://homoeolm.com, https://homeoremedica.web.app,' }, directory)
 
-    expect(settings.webOrigins).toEqual(['https://homeoremedica.com', 'https://homeoremedica.web.app'])
+    expect(settings.webOrigins).toEqual(['https://homoeolm.com', 'https://homeoremedica.web.app'])
   })
 
   it('reads the oldest Android build the API serves', () => {

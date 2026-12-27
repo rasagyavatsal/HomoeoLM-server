@@ -28,7 +28,7 @@ class StubService implements ChatHandler {
     if (this.failure !== null) throw this.failure
     const response: ChatResponse = {
       answer: this.answer,
-      corpusVersion: 'HomeoLM-1',
+      corpusVersion: 'HomoeoLM-1',
       model: 'google/gemma-4-26b-a4b-it',
       sources: [],
       ...(this.compacted && { compacted: this.compacted }),
@@ -111,7 +111,7 @@ it('health needs neither corpus nor provider configuration', async () => {
   expect(await read(response)).toEqual({ status: 'ok' })
 })
 
-it('books returns the five HomeoLM-1 texts without initializing providers', async () => {
+it('books returns the five HomoeoLM-1 texts without initializing providers', async () => {
   const { app } = setup({ getService: unexpected('listing books must not construct chat providers') })
 
   const response = await app.request('/api/books')
@@ -134,7 +134,7 @@ it('forwards history and mode and returns no passage sources', async () => {
   expect(service.requests).toEqual([{ message: 'What about irritability?', history, mode: 'deep' }])
   expect(await read(response)).toEqual({
     answer: service.answer,
-    corpusVersion: 'HomeoLM-1',
+    corpusVersion: 'HomoeoLM-1',
     model: 'google/gemma-4-26b-a4b-it',
     history: [...history, { role: 'user', content: 'What about irritability?' }, { role: 'assistant', content: service.answer }],
     sources: [],
@@ -404,7 +404,7 @@ describe('invalid requests are rejected before chat', () => {
 it.each<[Error, number, string]>([
   [new ProviderTimeoutError('private-secret'), 504, 'The request took too long. Please try again.'],
   [new DOMException('private-secret', 'TimeoutError'), 504, 'The request took too long. Please try again.'],
-  [new ProviderError('private-secret'), 502, 'HomeoRemedica could not answer just now. Please try again shortly.'],
+  [new ProviderError('private-secret'), 502, 'HomoeoLM could not answer just now. Please try again shortly.'],
   [new TokenExhaustionError(), 502, 'The answer was too long to finish. Try asking about fewer things at once.'],
 ])('%s failures have friendly details', async (failure, status, detail) => {
   quiet()
@@ -513,7 +513,7 @@ it('returns JSON 404s for unknown API routes', async () => {
 })
 
 describe('web origins', () => {
-  const ORIGIN = 'https://homeoremedica.com'
+  const ORIGIN = 'https://homoeolm.com'
   const app = (webOrigins: string[]) =>
     createApp({ getService: async () => new StubService(), getWebOrigins: () => webOrigins }, { rateLimiter: null })
 
@@ -585,7 +585,7 @@ describe('production dependencies', () => {
     dodoWebhookSecret: undefined,
     dodoProProductId: undefined,
     dodoEnvironment: 'test_mode',
-    billingReturnUrl: 'https://homeoremedica.com/billing',
+    billingReturnUrl: 'https://homoeolm.com/billing',
     proPriceLabel: '₹999 / month',
   }
 
@@ -615,9 +615,9 @@ describe('production dependencies', () => {
   })
 
   it('reads the web origins from the settings', () => {
-    const dependencies = productionDependencies({ settings: () => ({ ...settings, webOrigins: ['https://homeoremedica.com'] }) })
+    const dependencies = productionDependencies({ settings: () => ({ ...settings, webOrigins: ['https://homoeolm.com'] }) })
 
-    expect(dependencies.getWebOrigins?.()).toEqual(['https://homeoremedica.com'])
+    expect(dependencies.getWebOrigins?.()).toEqual(['https://homoeolm.com'])
   })
 
   it('tells the Android app the oldest build the API serves', async () => {

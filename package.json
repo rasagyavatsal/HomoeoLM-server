@@ -1,8 +1,8 @@
 {
-  "name": "homeoremedica-server",
+  "name": "homoeolm-server",
   "private": true,
   "version": "14.0.1",
-  "description": "HomeoRemedica API",
+  "description": "HomoeoLM API",
   "license": "MIT",
   "type": "module",
   "engines": {

@@ -1,4 +1,4 @@
-/** HTTP interface to the production HomeoRemedica chat pipeline. */
+/** HTTP interface to the production HomoeoLM chat pipeline. */
 
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -421,7 +421,7 @@ export function createApp(
     createMiddleware(async (c, next) => {
       const limits = [
         [client, clientKey(clientAddress(c)), 'Too many questions in a short time. Please wait a minute and try again.'],
-        [total, 'all', 'HomeoRemedica has answered all the questions it can for now. Please try again later.'],
+        [total, 'all', 'HomoeoLM has answered all the questions it can for now. Please try again later.'],
       ] as const
       for (const [limiter, key, detail] of limits) {
         const retryAfter = limiter?.take(key)

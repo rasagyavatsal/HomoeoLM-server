@@ -1,4 +1,4 @@
-/** Build the production HomeoLM-1 chat service. */
+/** Build the production HomoeoLM-1 chat service. */
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -14,7 +14,7 @@ import {
   DEFAULT_MEMORY_MODEL,
   MemoExecutiveEngine,
   buildOpenRouterExtraBody,
-} from './HomeoLM.ts'
+} from './HomoeoLM.ts'
 import { DEFAULT_OPENROUTER_BASE_URL, OpenAIChatClient, pingHealth } from './llm.ts'
 import { ChatService } from './service.ts'
 
@@ -75,7 +75,7 @@ export function loadSettings(
   if (dodoEnvRaw !== 'test_mode' && dodoEnvRaw !== 'live_mode') {
     throw new ConfigurationError('DODO_ENV must be "test_mode" or "live_mode"')
   }
-  const billingReturnUrl = value('BILLING_RETURN_URL') ?? 'https://homeoremedica.com/billing'
+  const billingReturnUrl = value('BILLING_RETURN_URL') ?? 'https://homoeolm.com/billing'
   let parsedReturnUrl: URL
   try {
     parsedReturnUrl = new URL(billingReturnUrl)
@@ -87,10 +87,10 @@ export function loadSettings(
   }
   return {
     openrouterApiKey: value('OPENROUTER_API_KEY'),
-    executiveModel: value('MEMO_EM_MODEL') ?? value('HOMEOLM_1_EM_MODEL') ?? DEFAULT_EXECUTIVE_MODEL,
-    memoryUrl: value('MEMO_MEMORY_URL') ?? value('HOMEOLM_1_MEMORY_URL'),
-    memoryApiKey: value('MEMO_MEMORY_API_KEY') ?? value('HOMEOLM_1_MEMORY_API_KEY'),
-    memoryModel: value('MEMO_MEMORY_MODEL') ?? value('HOMEOLM_1_MEMORY_MODEL') ?? DEFAULT_MEMORY_MODEL,
+    executiveModel: value('MEMO_EM_MODEL') ?? value('HOMOEOLM_1_EM_MODEL') ?? value('HOMEOLM_1_EM_MODEL') ?? DEFAULT_EXECUTIVE_MODEL,
+    memoryUrl: value('MEMO_MEMORY_URL') ?? value('HOMOEOLM_1_MEMORY_URL') ?? value('HOMEOLM_1_MEMORY_URL'),
+    memoryApiKey: value('MEMO_MEMORY_API_KEY') ?? value('HOMOEOLM_1_MEMORY_API_KEY') ?? value('HOMEOLM_1_MEMORY_API_KEY'),
+    memoryModel: value('MEMO_MEMORY_MODEL') ?? value('HOMOEOLM_1_MEMORY_MODEL') ?? value('HOMEOLM_1_MEMORY_MODEL') ?? DEFAULT_MEMORY_MODEL,
     maxOutputTokens: Number(maxOutputTokens),
     paraphrases: Number(paraphrases),
     budget: budgetRaw === '1' || budgetRaw === 'true' || budgetRaw === 'yes',

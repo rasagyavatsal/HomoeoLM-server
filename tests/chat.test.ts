@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { ChatRequestSchema, FeedbackSchema, MAX_GENERATED_ANSWER_CHARS, SavedChatSchema } from '../src/contracts.ts'
 import { advanceHistory } from '../src/conversation.ts'
 import { ProviderTimeoutError } from '../src/errors.ts'
-import type { MemoAnswer, SessionState } from '../src/HomeoLM.ts'
-import { ChatService, type HomeoLMEngine } from '../src/service.ts'
+import type { MemoAnswer, SessionState } from '../src/HomoeoLM.ts'
+import { ChatService, type HomoeoLMEngine } from '../src/service.ts'
 
 const request = (input: Record<string, unknown>) => ChatRequestSchema.parse(input)
 
-class StubEngine implements HomeoLMEngine {
+class StubEngine implements HomoeoLMEngine {
   readonly modelName = 'google/gemma-4-26b-a4b-it'
   calls: { query: string; state: SessionState; mode: string | undefined }[] = []
   compactions: { historyLength: number; summary: string | undefined }[] = []
@@ -80,7 +80,7 @@ it('passes mode and fresh per-request session state and emits empty sources', as
   ])
   expect(response).toEqual({
     answer: "Allen's Keynotes notes restlessness and thirst.",
-    corpusVersion: 'HomeoLM-1',
+    corpusVersion: 'HomoeoLM-1',
     model: 'google/gemma-4-26b-a4b-it',
     sources: [],
   })
@@ -205,7 +205,7 @@ describe('multi-turn session state persistence', () => {
   it('carries clues, facts, candidates, confirmed remedies, and memCache across turns without leaking failed turns', async () => {
     const seen: { clues: string[]; facts: number; candidates: number; remedies: string[]; cacheSize: number }[] = []
     let turn = 0
-    const engine: HomeoLMEngine = {
+    const engine: HomoeoLMEngine = {
       modelName: 'google/gemma-4-26b-a4b-it',
       async answer(_query, state) {
         seen.push({
