@@ -229,6 +229,38 @@ describe('OpenAI chat client', () => {
     expect(await client(fetch).chatStream([{ role: 'user', content: 'prompt' }])).toBe('Split.')
   })
 
+  it('accepts a final stop reason even without a separate DONE marker', async () => {
+    const fetch = fakeFetch(stream('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n'))
+    expect(await client(fetch).chatStream([])).toBe('OK')
+  })
+
+  it.each([
+    stream('data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'),
+    sse(delta('Partial'), delta('', { finish_reason: 'error' })),
+    sse(delta('Partial'), delta('', { finish_reason: 'content_filter' })),
+    sse(delta('Partial'), { choices: [{ delta: { content: 123 } }] }),
+  ])('fails an incomplete stream without replaying already displayed tokens', async (response) => {
+    const fetch = fakeFetch(response, sse(delta('replay')))
+    const llm = client(fetch, { maxAttempts: 2 })
+    const pieces: string[] = []
+    await expect(llm.chatStream([], { onToken: (text) => pieces.push(text) })).rejects.toThrow(ProviderError)
+    expect(pieces).toEqual(['Partial'])
+    expect(fetch.calls).toHaveLength(1)
+    expect(llm.usage.summary()).toMatchObject({ requests: 0, failures: 1 })
+  })
+
+  it.each([
+    ['length', TokenExhaustionError],
+    ['error', ProviderError],
+  ] as const)('rejects a JSON fallback ending in %s before displaying it', async (reason, error) => {
+    const fetch = fakeFetch(json({ choices: [{ message: { content: 'Partial' }, finish_reason: reason }] }))
+    const pieces: string[] = []
+    const llm = client(fetch)
+    await expect(llm.chatStream([], { onToken: (text) => pieces.push(text) })).rejects.toThrow(error)
+    expect(pieces).toEqual([])
+    expect(llm.usage.summary()).toMatchObject({ requests: 0, failures: 1 })
+  })
+
   it.each([
     sse({ choices: [] }),
     sse({ error: { message: 'provider secret' } }),

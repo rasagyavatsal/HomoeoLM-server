@@ -201,7 +201,14 @@ export async function pingHealth(
   }
 }
 
-/** OpenAI-compatible chat client for OpenRouter and Cloud Run vLLM endpoints. */
+/** A text answer can only finish normally with a stop reason or a separate DONE marker. */
+function checkFinishReason(reason: unknown, label: string): void {
+  if (reason == null || reason === 'stop') return
+  if (reason === 'length') throw new TokenExhaustionError()
+  throw new ProviderError(`${label} did not finish the answer`, { retryable: reason === 'error' })
+}
+
+/** OpenAI-compatible chat client for OpenRouter and vLLM endpoints. */
 export class OpenAIChatClient implements ModelClient {
   readonly model: string
   readonly usage = new UsageTracker()
@@ -372,21 +379,25 @@ export class OpenAIChatClient implements ModelClient {
             const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase()
             if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
               const data = await readJson(response, this.#label)
-              this.usage.record(isRecord(data) ? data.usage : undefined)
-              const choices = isRecord(data) && Array.isArray(data.choices) ? data.choices : null
-              const first = choices?.[0]
-              const text = isRecord(first) && isRecord(first.message) && typeof first.message.content === 'string'
-                ? first.message.content
-                : ''
-              if (!text.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
+              if (!isRecord(data) || data.error != null || !Array.isArray(data.choices) || !isRecord(data.choices[0])) {
+                throw new ProviderError(`${this.#label} returned an unexpected response`)
+              }
+              const first = data.choices[0]
+              checkFinishReason(first.finish_reason, this.#label)
+              const text = isRecord(first.message) ? first.message.content : undefined
+              if (typeof text !== 'string' || !text.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
+              this.usage.record(data.usage)
+              emitted = true
               options.onToken?.(text)
               return text
             }
 
             let content = ''
             let usage: unknown
-            for await (const event of readEvents(response, this.#label, { onData: idle.touch })) {
-              if (isRecord(event) && event.error !== undefined) {
+            let complete = false
+            const markComplete = () => { complete = true }
+            for await (const event of readEvents(response, this.#label, { onData: idle.touch, onDone: markComplete })) {
+              if (isRecord(event) && event.error != null) {
                 throw new ProviderError(`${this.#label} stream failed`)
               }
               if (isRecord(event) && isRecord(event.usage)) {
@@ -402,15 +413,18 @@ export class OpenAIChatClient implements ModelClient {
                 throw new ProviderError(`${this.#label} returned an unexpected stream event`)
               }
               const delta = isRecord(choice.delta) ? choice.delta.content : undefined
+              if (delta != null && typeof delta !== 'string') {
+                throw new ProviderError(`${this.#label} returned an unexpected stream event`)
+              }
               if (typeof delta === 'string' && delta) {
                 emitted = true
                 content += delta
                 options.onToken?.(delta)
               }
-              if (choice.finish_reason === 'length') {
-                throw new TokenExhaustionError()
-              }
+              checkFinishReason(choice.finish_reason, this.#label)
+              if (choice.finish_reason === 'stop') complete = true
             }
+            if (!complete) throw new ProviderError(`${this.#label} stream ended before the answer finished`)
             if (!content.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
             this.usage.record(usage)
             return content

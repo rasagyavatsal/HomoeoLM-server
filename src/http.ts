@@ -52,9 +52,13 @@ export function idleTimeout(ms: number): { signal: AbortSignal; touch: () => voi
 
 /**
  * Yield each JSON `data:` payload of a server-sent event stream until `[DONE]`. `onData` hears of
- * every chunk that arrives, comments included.
+ * every chunk that arrives, comments included. Only an explicit marker triggers `onDone`.
  */
-export async function* readEvents(response: Response, label: string, { onData }: { onData?: () => void } = {}): AsyncGenerator<unknown> {
+export async function* readEvents(
+  response: Response,
+  label: string,
+  { onData, onDone }: { onData?: () => void; onDone?: () => void } = {},
+): AsyncGenerator<unknown> {
   if (!response.body) throw new ProviderError(`${label} returned an empty stream`)
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
@@ -75,7 +79,10 @@ export async function* readEvents(response: Response, label: string, { onData }:
       for (const line of lines) {
         if (!line.startsWith('data:')) continue
         const data = line.slice(5).trim()
-        if (data === '[DONE]') return
+        if (data === '[DONE]') {
+          onDone?.()
+          return
+        }
         let event: unknown
         try {
           event = JSON.parse(data)
