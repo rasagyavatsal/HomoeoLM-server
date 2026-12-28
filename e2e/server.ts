@@ -1,6 +1,6 @@
 /**
- * The API as the end-to-end tests drive it: the real API, with scripted answers in place of the
- * providers and accounts in the Firebase emulators. The web app's tests call it from their own page.
+ * The API as the end-to-end tests drive it, with accounts in the Firebase emulators.
+ * Answers are scripted unless the Modal AET runner explicitly requests live providers.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { serve } from '@hono/node-server'
 
 import { firebaseAccounts } from '../src/accounts.ts'
-import { type ChatHandler, createApp } from '../src/app.ts'
+import { type ChatHandler, createApp, productionDependencies } from '../src/app.ts'
 import { type DodoEnvironment, firestoreBillingService } from '../src/billing.ts'
 import {
   type ChatOptions,
@@ -37,8 +37,9 @@ import {
 } from './scenario.ts'
 
 // firebase-admin reads these to talk to the emulators instead of Google.
-process.env.FIREBASE_AUTH_EMULATOR_HOST ??= AUTH_EMULATOR
-process.env.FIRESTORE_EMULATOR_HOST ??= FIRESTORE_EMULATOR
+const live = process.argv.includes('--live-models')
+process.env.FIREBASE_AUTH_EMULATOR_HOST = live ? AUTH_EMULATOR : process.env.FIREBASE_AUTH_EMULATOR_HOST ?? AUTH_EMULATOR
+process.env.FIRESTORE_EMULATOR_HOST = live ? FIRESTORE_EMULATOR : process.env.FIRESTORE_EMULATOR_HOST ?? FIRESTORE_EMULATOR
 
 /** Answers from `scenario.ts`, streamed a word at a time like the providers'. */
 class ScriptedChat implements ChatHandler {
@@ -85,7 +86,7 @@ const dodoWebhookSecret = process.env.DODO_WEBHOOK_SECRET?.trim()
 const dodoProProductId = process.env.DODO_PRO_PRODUCT_ID?.trim()
 const dodoEnvironment: DodoEnvironment = process.env.DODO_ENV?.trim() === 'live_mode' ? 'live_mode' : 'test_mode'
 const billing =
-  dodoApiKey && dodoWebhookSecret && dodoProProductId
+  !live && dodoApiKey && dodoWebhookSecret && dodoProProductId
     ? firestoreBillingService(PROJECT_ID, {
         apiKey: dodoApiKey,
         webhookSecret: dodoWebhookSecret,
@@ -97,16 +98,19 @@ const billing =
     : null
 const app = createApp(
   {
-    getService: async () => service,
+    getService: live ? productionDependencies().getService : async () => service,
     getAccounts: () => accounts,
     getBilling: () => billing,
     getWebOrigins: () => [WEB_E2E_URL, 'http://127.0.0.1:5000', 'http://127.0.0.1:5173'],
   },
-  { rateLimiter: new RateLimiter([{ limit: CHAT_LIMIT, windowMs: 60_000 }]), totalRateLimiter: null },
+  {
+    rateLimiter: new RateLimiter([{ limit: CHAT_LIMIT, windowMs: 60_000 }]),
+    totalRateLimiter: live ? new RateLimiter([{ limit: 20, windowMs: 60 * 60_000 }]) : null,
+  },
 )
 
-const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: E2E_PORT }, (info) => {
-  console.log(`HomoeoLM e2e server: http://127.0.0.1:${info.port} (billing: ${billing ? 'enabled' : 'disabled'})`)
+const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: live ? 8000 : E2E_PORT }, (info) => {
+  console.log(`HomoeoLM e2e server: http://127.0.0.1:${info.port} (${live ? 'live models' : 'scripted'}, billing: ${billing ? 'enabled' : 'disabled'})`)
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

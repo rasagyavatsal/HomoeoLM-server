@@ -10,6 +10,8 @@ Requires Node.js 22.18+ (24 recommended), an OpenRouter API key, and a running H
 
 Run `npm run dev` or `npm start` to listen on `http://127.0.0.1:8000`, and check `GET /api/health` to verify the server is up. Run `npm run check` to type-check and run the unit tests without external services or keys. For client end-to-end tests, `node e2e/server.ts` serves scripted answers on port 8100 alongside the Firebase Auth and Firestore emulators configured in `e2e/firebase.json`.
 
+The Modal AET sandbox also runs `node e2e/server.ts --live-models` on port 8000. It runs the production chat pipeline with OpenRouter and the memory model, uses the local emulators for accounts and chats, and disables payments. Live requests incur provider charges and are limited to 20 questions per hour across the process.
+
 ## Deploy
 
 Deploys run via `npm run deploy` for production (`homeoremedica`) and `GCP_PROJECT=homeoremedica-dev-1 npm run deploy` for dev, or through the GitHub Actions workflows in `.github/workflows/`. Store `OPENROUTER_API_KEY` and `MEMO_MEMORY_API_KEY` in Secret Manager and pass `MEMO_MEMORY_URL` as a plain environment variable alongside Firebase and CORS settings.
