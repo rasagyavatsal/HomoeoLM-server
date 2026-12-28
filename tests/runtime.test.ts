@@ -272,6 +272,12 @@ describe('OpenAI chat client', () => {
     expect(String(error)).not.toContain('provider secret response')
   })
 
+  it.each(['chat', 'chatStream'] as const)('counts a terminal HTTP failure once for %s', async (method) => {
+    const llm = client(fakeFetch(new Response('unavailable', { status: 503 })))
+    await expect(llm[method]([{ role: 'user', content: 'prompt' }])).rejects.toThrow('status 503')
+    expect(llm.usage.failures).toBe(1)
+  })
+
   it.each([400, 401, 403, 404])('fails immediately without retrying HTTP %s', async (status) => {
     const chatFetch = fakeFetch(new Response('bad', { status }))
     await expect(client(chatFetch, { maxAttempts: 3 }).chat([{ role: 'user', content: 'prompt' }])).rejects.toThrow(

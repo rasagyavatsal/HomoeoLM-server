@@ -300,10 +300,7 @@ export class OpenAIChatClient implements ModelClient {
               response.status === 408 || response.status === 504
                 ? new ProviderTimeoutError(`${this.#label} request timed out`)
                 : new ProviderError(`${this.#label} request failed with status ${response.status}`, { retryable })
-            if (!retryable || attempt + 1 >= this.#maxAttempts) {
-              this.usage.failures++
-              throw error
-            }
+            if (!retryable || attempt + 1 >= this.#maxAttempts) throw error
             lastError = error
           } else {
             const data = await readJson(response, this.#label)
@@ -369,10 +366,7 @@ export class OpenAIChatClient implements ModelClient {
               response.status === 408 || response.status === 504
                 ? new ProviderTimeoutError(`${this.#label} request timed out`)
                 : new ProviderError(`${this.#label} request failed with status ${response.status}`, { retryable })
-            if (!retryable || attempt + 1 >= this.#maxAttempts) {
-              this.usage.failures++
-              throw error
-            }
+            if (!retryable || attempt + 1 >= this.#maxAttempts) throw error
             lastError = error
           } else {
             const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase()
