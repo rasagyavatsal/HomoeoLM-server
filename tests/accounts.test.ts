@@ -276,6 +276,21 @@ function feedback(overrides: Partial<Feedback> = {}): Feedback {
 }
 
 describe('feedback', () => {
+  it('lets a full-length chat id carry its message suffix through rating, reopening and deletion', async () => {
+    const { request } = setup()
+    const id = 'x'.repeat(64)
+    const messageId = Number.MAX_SAFE_INTEGER
+    const saved = chat('Long id')
+    saved.messages[1]!.id = messageId
+    expect((await request('PUT', `/api/chats/${id}`, { body: saved })).status).toBe(200)
+    expect((await request('PUT', `/api/feedback/${id}-${messageId}`, { body: feedback() })).status).toBe(204)
+    expect((await read(await request('GET', `/api/chats/${id}/feedback`))).ratings[messageId].answer).toBe('up')
+    expect((await request('PUT', `/api/feedback/${id}x-1`, { body: feedback() })).status).toBe(404)
+    expect((await request('PUT', `/api/feedback/${id}-unknown`, { body: feedback() })).status).toBe(404)
+    expect((await request('DELETE', `/api/chats/${id}`)).status).toBe(204)
+    expect(await read(await request('GET', `/api/chats/${id}/feedback`))).toEqual({ ratings: {} })
+  })
+
   it('saves a rating, and rating the answer again replaces it', async () => {
     const { request, accounts } = setup()
 

@@ -94,6 +94,15 @@ const FAILURE_STATUS: Record<FailureKind, ContentfulStatusCode> = {
 
 const ACCOUNT_FAILURE = 'Your saved chats could not be reached. Please try again.'
 const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/
+// Keep accepting legacy opaque ids. New ratings append a message id to the full chat id.
+function validFeedbackId(id: string): boolean {
+  if (CHAT_ID.test(id)) return true
+  const separator = id.lastIndexOf('-')
+  const message = id.slice(separator + 1)
+  return separator > 0 && CHAT_ID.test(id.slice(0, separator))
+    && /^(0|[1-9]\d{0,15})$/.test(message) && Number.isSafeInteger(Number(message))
+}
+
 // A long chat with every answer's sources fits well within this.
 const MAX_SAVED_CHAT_BYTES = 8_000_000
 // A question, the longest answer and the ids of its sources.
@@ -265,7 +274,7 @@ export function createApp(
     bodyLimit({ maxSize: MAX_FEEDBACK_BYTES, onError: (c) => c.json({ detail: 'This feedback is too long to send.' }, 413) }),
     async (c) => {
       const id = c.req.param('id')
-      if (!CHAT_ID.test(id)) return c.json({ detail: 'Not Found' }, 404)
+      if (!validFeedbackId(id)) return c.json({ detail: 'Not Found' }, 404)
       if (c.var.anonymous) return c.json({ detail: 'Sign in with Google or a verified email address to rate answers.' }, 403)
       if (!c.var.verified) return c.json({ detail: 'Verify your email address to rate answers.' }, 403)
       const limitKey = c.var.userId
