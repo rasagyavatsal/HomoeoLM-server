@@ -10,7 +10,7 @@ Requires Node.js 22.18+ (24 recommended), an OpenRouter API key, and a running H
 
 Run `npm run dev` or `npm start` to listen on `http://127.0.0.1:8000`, and check `GET /api/health` to verify the server is up. Run `npm run check` to type-check and run the unit tests without external services or keys. For client end-to-end tests, `node e2e/server.ts` serves scripted answers on port 8100 alongside the Firebase Auth and Firestore emulators configured in `e2e/firebase.json`.
 
-The Modal AET sandbox also runs `node e2e/server.ts --live-models` on port 8000. It runs the production chat pipeline with OpenRouter and the memory model, uses the local emulators for accounts and chats, and disables payments. Live requests incur provider charges and are limited to 20 questions per hour across the process.
+Pavilion runs exploratory tests with scripted answers and no provider credentials. For a separate live check on a machine configured with the provider keys, run `node e2e/server.ts --live-models` on port 8000 with the emulators running. It uses OpenRouter and the configured memory model, keeps accounts and chats in the emulators, and disables payments. Provider charges apply, with a limit of 20 questions per hour across the process.
 
 ## Deploy
 

@@ -1,6 +1,6 @@
 /**
  * The API as the end-to-end tests drive it, with accounts in the Firebase emulators.
- * Answers are scripted unless the Modal AET runner explicitly requests live providers.
+ * Answers are scripted unless the caller explicitly requests live providers.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
