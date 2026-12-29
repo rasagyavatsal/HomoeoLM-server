@@ -494,7 +494,6 @@ export function createApp(
     if (billing && billedUserId) {
       const reserved = await billing.store.reserve(
         billedUserId,
-        request.mode,
         Date.now(),
         billing.config.priceLabel,
         billedEmail ?? null,
@@ -502,9 +501,8 @@ export function createApp(
       if (!reserved.allowed) {
         return c.json(
           {
-            detail: quotaExceededDetail(request.mode, reserved.status),
+            detail: quotaExceededDetail(reserved.status),
             code: 'quota_exceeded',
-            mode: request.mode,
             billing: reserved.status,
           },
           402,
@@ -631,7 +629,6 @@ export function createApp(
     if (billing && billedUserId) {
       const reserved = await billing.store.reserve(
         billedUserId,
-        'fast',
         Date.now(),
         billing.config.priceLabel,
         billedEmail ?? null,
@@ -639,9 +636,8 @@ export function createApp(
       if (!reserved.allowed) {
         return c.json(
           {
-            detail: quotaExceededDetail('fast', reserved.status),
+            detail: quotaExceededDetail(reserved.status),
             code: 'quota_exceeded',
-            mode: 'fast',
             billing: reserved.status,
           },
           402,

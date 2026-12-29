@@ -149,7 +149,7 @@ it('drops confirmed symptoms and diseases sent by older Android builds', () => {
   expect(request({ message: 'A weepy woman.', symptoms: ['Mind: weeping'], diseases: ['asthma'] })).toEqual({
     message: 'A weepy woman.',
     history: [],
-    mode: 'fast',
+    mode: 'deep',
   })
 })
 

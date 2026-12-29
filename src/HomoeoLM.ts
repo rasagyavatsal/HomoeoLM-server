@@ -256,12 +256,12 @@ function cleanText(value: unknown): string {
 
 export function buildExecutiveSystemPrompt(
   summary?: string,
-  { mode = 'fast', maxToolRounds }: { mode?: ChatMode; maxToolRounds?: number } = {},
+  { mode = 'deep', maxToolRounds }: { mode?: ChatMode; maxToolRounds?: number } = {},
 ): string {
   const rounds = maxToolRounds ?? (mode === 'deep' ? DEFAULT_DEEP_TOOL_ROUNDS : DEFAULT_FAST_TOOL_ROUNDS)
   const depthGuidance =
     mode === 'deep'
-      ? `You may make up to ${rounds} \`ask_memory\` calls. In deep mode, unless the first batch already shows the question is outside the historical texts, make at least 2 calls: first narrow the combined symptom and modality picture across books, then cross-check the top 2 to 4 candidate remedies individually across materia medica (Allen, Boericke, Boger) and repertories (Kent, Boenninghausen), pivoting away from candidates that return repeated "I don't know" replies.`
+      ? `You may make up to ${rounds} \`ask_memory\` calls. Unless the first batch already shows the question is outside the historical texts, make at least 2 calls: first narrow the combined symptom and modality picture across books, then cross-check the top 2 to 4 candidate remedies individually across materia medica (Allen, Boericke, Boger) and repertories (Kent, Boenninghausen), pivoting away from candidates that return repeated "I don't know" replies.`
       : `You may make up to ${rounds} \`ask_memory\` calls. If the first batch already gives clear multi-book coverage of specific leading remedies (or shows the question is outside the historical texts), answer directly; otherwise make one focused follow-up call naming the top 2 to 4 candidate remedies and missing books to separate them.`
 
   const summaryBlock = summary?.trim()
@@ -631,7 +631,7 @@ export class MemoExecutiveEngine {
   }
 
   async answer(query: string, state: SessionState = createSessionState(), options: EngineAnswerOptions = {}): Promise<MemoAnswer> {
-    const mode = options.mode ?? 'fast'
+    const mode = options.mode ?? 'deep'
     const signal = options.signal
     const notify = (stage: string) => options.onProgress?.(stage)
     const maxToolRounds = mode === 'deep' ? this.#maxDeepToolRounds : this.#maxFastToolRounds

@@ -19,7 +19,7 @@ import {
   quotaExceededDetail,
   usageIdentityKey,
 } from '../src/billing.ts'
-import { FREE_DEEP_LIMIT, FREE_FAST_LIMIT, PRO_DEEP_LIMIT, PRO_PRICE_LABEL, type ChatMode, type ChatResponse } from '../src/contracts.ts'
+import { FREE_QUESTION_LIMIT, PRO_PRICE_LABEL, type ChatResponse } from '../src/contracts.ts'
 import { ProviderError } from '../src/errors.ts'
 import { fakeAccounts } from './fakes.ts'
 
@@ -43,17 +43,13 @@ class MemoryBillingStore implements BillingStore {
   }
 
   async getUsage(userId: string, periodKey: string, identityKey: string | null = null) {
-    const user = this.usage.get(this.#usageKey(userId, periodKey)) ?? { fastUsed: 0, deepUsed: 0 }
-    const identity = identityKey ? (this.identityUsage.get(this.#identityKey(identityKey, periodKey)) ?? { fastUsed: 0, deepUsed: 0 }) : { fastUsed: 0, deepUsed: 0 }
-    return {
-      fastUsed: Math.max(user.fastUsed, identity.fastUsed),
-      deepUsed: Math.max(user.deepUsed, identity.deepUsed),
-    }
+    const user = this.usage.get(this.#usageKey(userId, periodKey)) ?? { used: 0 }
+    const identity = identityKey ? (this.identityUsage.get(this.#identityKey(identityKey, periodKey)) ?? { used: 0 }) : { used: 0 }
+    return { used: Math.max(user.used, identity.used) }
   }
 
   async reserve(
     userId: string,
-    mode: ChatMode,
     now: number,
     priceLabel: string,
     email: string | null = null,
@@ -64,31 +60,26 @@ class MemoryBillingStore implements BillingStore {
     const identityKey = pro ? null : usageIdentityKey(email)
     const key = this.#usageKey(userId, period.key)
     const idKey = identityKey ? this.#identityKey(identityKey, period.key) : null
-    const userCurrent = this.usage.get(key) ?? { fastUsed: 0, deepUsed: 0 }
-    const idCurrent = idKey ? (this.identityUsage.get(idKey) ?? { fastUsed: 0, deepUsed: 0 }) : { fastUsed: 0, deepUsed: 0 }
-    const current = {
-      fastUsed: Math.max(userCurrent.fastUsed, idCurrent.fastUsed),
-      deepUsed: Math.max(userCurrent.deepUsed, idCurrent.deepUsed),
-    }
+    const userCurrent = this.usage.get(key) ?? { used: 0 }
+    const idCurrent = idKey ? (this.identityUsage.get(idKey) ?? { used: 0 }) : { used: 0 }
+    const current = { used: Math.max(userCurrent.used, idCurrent.used) }
     const status = buildBillingStatus(record, current, now, priceLabel)
-    const limit = mode === 'deep' ? status.usage.deepLimit : status.usage.fastLimit
-    const used = mode === 'deep' ? current.deepUsed : current.fastUsed
-    if (limit !== null && used >= limit) return { allowed: false, status }
-    const next = mode === 'deep' ? { ...current, deepUsed: current.deepUsed + 1 } : { ...current, fastUsed: current.fastUsed + 1 }
+    const limit = status.usage.limit
+    if (limit !== null && current.used >= limit) return { allowed: false, status }
+    const next = { used: current.used + 1 }
     this.usage.set(key, next)
     if (idKey) this.identityUsage.set(idKey, next)
     return {
       allowed: true,
-      reservation: { periodKey: period.key, mode, identityKey },
+      reservation: { periodKey: period.key, identityKey },
       status: buildBillingStatus(record, next, now, priceLabel),
     }
   }
 
   async release(userId: string, reservation: QuotaReservation) {
-    const decrement = (current: UsageCounts): UsageCounts =>
-      reservation.mode === 'deep'
-        ? { ...current, deepUsed: Math.max(0, current.deepUsed - 1) }
-        : { ...current, fastUsed: Math.max(0, current.fastUsed - 1) }
+    const decrement = (current: UsageCounts): UsageCounts => ({
+      used: Math.max(0, current.used - 1),
+    })
     const key = this.#usageKey(userId, reservation.periodKey)
     const current = this.usage.get(key)
     if (current) this.usage.set(key, decrement(current))
@@ -232,13 +223,11 @@ describe('billing helpers', () => {
   })
 
   it('uses plain non-linked text for quota exceeded messages', () => {
-    const freeStatus = buildBillingStatus(null, { fastUsed: FREE_FAST_LIMIT, deepUsed: FREE_DEEP_LIMIT }, Date.now())
-    const deepMsg = quotaExceededDetail('deep', freeStatus)
-    const fastMsg = quotaExceededDetail('fast', freeStatus)
-    expect(deepMsg).not.toMatch(/https?:\/\/|\/billing/i)
-    expect(fastMsg).not.toMatch(/https?:\/\/|\/billing/i)
-    expect(deepMsg).toMatch(/visit homoeolm\.com/i)
-    expect(fastMsg).toMatch(/visit homoeolm\.com/i)
+    const freeStatus = buildBillingStatus(null, { used: FREE_QUESTION_LIMIT }, Date.now())
+    const msg = quotaExceededDetail(freeStatus)
+    expect(msg).not.toMatch(/https?:\/\/|\/billing/i)
+    expect(msg).toMatch(/visit homoeolm\.com/i)
+    expect(msg).toContain(String(FREE_QUESTION_LIMIT))
   })
 
   it('normalizes canonical email identities across case, +tags, and Gmail dots/domains', () => {
@@ -274,35 +263,34 @@ describe('billing API and quota enforcement', () => {
       enabled: true,
       plan: 'free',
       status: 'none',
-      usage: { fastUsed: 0, fastLimit: FREE_FAST_LIMIT, deepUsed: 0, deepLimit: FREE_DEEP_LIMIT },
+      usage: { used: 0, limit: FREE_QUESTION_LIMIT },
       priceLabel: PRO_PRICE_LABEL,
       canManage: false,
     })
   })
 
-  it('requires verified sign-in for chat and enforces Free deep limit with 402', async () => {
+  it('requires verified sign-in for chat and enforces Free monthly limit with 402', async () => {
     const { app } = setup()
-    const ask = (mode: ChatMode, token?: string) =>
+    const ask = (token?: string) =>
       app.request('/api/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ message: 'Tell me about Nux vomica', mode }),
+        body: JSON.stringify({ message: 'Tell me about Nux vomica' }),
       })
 
-    expect((await ask('fast')).status).toBe(401)
-    expect((await ask('fast', 'token-guest-anon')).status).toBe(403)
-    expect((await ask('deep', 'token-alice')).status).toBe(200)
-    expect((await ask('deep', 'token-alice')).status).toBe(200)
-    const blocked = await ask('deep', 'token-alice')
+    expect((await ask()).status).toBe(401)
+    expect((await ask('token-guest-anon')).status).toBe(403)
+    for (let i = 0; i < FREE_QUESTION_LIMIT; i++) {
+      expect((await ask('token-alice')).status).toBe(200)
+    }
+    const blocked = await ask('token-alice')
     expect(blocked.status).toBe(402)
     const body = await read(blocked)
     expect(body.code).toBe('quota_exceeded')
     expect(body.detail).not.toMatch(/https?:\/\//)
-    // Fast allowance stays separate from Deep.
-    expect((await ask('fast', 'token-alice')).status).toBe(200)
   })
 
   it('releases reserved quota when chat fails with a provider error', async () => {
@@ -312,16 +300,16 @@ describe('billing API and quota enforcement', () => {
     const response = await app.request('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice' },
-      body: JSON.stringify({ message: 'question', mode: 'deep' }),
+      body: JSON.stringify({ message: 'question' }),
     })
 
     expect(response.status).toBe(502)
     const status = await read(await app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-alice' } }))
-    expect(status.usage.deepUsed).toBe(0)
+    expect(status.usage.used).toBe(0)
     expect(store.usage.size).toBe(1)
   })
 
-  it('creates checkout and portal sessions, activates Pro on valid webhook, and unlocks 60 deep queries', async () => {
+  it('creates checkout and portal sessions, activates Pro on valid webhook, and unlocks unlimited questions', async () => {
     const { app, dodo, setWebhookEvent } = setup()
 
     const checkout = await app.request('/api/billing/checkout', {
@@ -360,7 +348,7 @@ describe('billing API and quota enforcement', () => {
       plan: 'pro',
       status: 'active',
       canManage: true,
-      usage: { fastLimit: null, deepLimit: PRO_DEEP_LIMIT },
+      usage: { limit: null },
     })
 
     // Already active Pro cannot start duplicate checkout.
@@ -504,13 +492,13 @@ describe('billing API and quota enforcement', () => {
     const response = await app.request('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice', Accept: 'text/event-stream' },
-      body: JSON.stringify({ message: 'Question', mode: 'deep' }),
+      body: JSON.stringify({ message: 'Question' }),
       signal: ac.signal,
     })
     await response.text()
     expect(chat).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledTimes(1)
-    expect([...store.usage.values()][0]?.deepUsed).toBe(0)
+    expect([...store.usage.values()][0]?.used).toBe(0)
   })
 
   it.each(['before text', 'after text', 'provider'] as const)('distinguishes SSE cancellation %s', async (when) => {
@@ -530,7 +518,7 @@ describe('billing API and quota enforcement', () => {
     const response = await app.request('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice', Accept: 'text/event-stream' },
-      body: JSON.stringify({ message: 'Question', mode: 'deep' }),
+      body: JSON.stringify({ message: 'Question' }),
       signal: ac.signal,
     })
     const events = await response.text()
@@ -538,7 +526,7 @@ describe('billing API and quota enforcement', () => {
     expect(events).not.toContain('event: done')
     if (when === 'provider') expect(events).toContain('event: error')
     if (when === 'before text') expect(events).not.toContain('event: text')
-    expect([...store.usage.values()][0]?.deepUsed).toBe(when === 'after text' ? 1 : 0)
+    expect([...store.usage.values()][0]?.used).toBe(when === 'after text' ? 1 : 0)
   })
 
   it.each(['client', 'provider'])('refunds a JSON reply interrupted by the %s', async (source) => {
@@ -558,7 +546,7 @@ describe('billing API and quota enforcement', () => {
       signal: ac.signal,
     })
     expect(response.status).toBe(source === 'provider' ? 502 : 499)
-    expect([...store.usage.values()][0]?.fastUsed).toBe(0)
+    expect([...store.usage.values()][0]?.used).toBe(0)
   })
 
   it('keeps reserved quota when an SSE client aborts after text arrives and refunds before text', async () => {
@@ -600,7 +588,7 @@ describe('billing API and quota enforcement', () => {
           Accept: 'text/event-stream',
           Authorization: 'Bearer token-alice',
         },
-        body: JSON.stringify({ message: 'question', mode: 'deep' }),
+        body: JSON.stringify({ message: 'question' }),
         signal: ac.signal,
       })
       const reader = res.body!.getReader()
@@ -611,7 +599,7 @@ describe('billing API and quota enforcement', () => {
       await reader.cancel()
       await new Promise((resolve) => setTimeout(resolve, 25))
       const status = await read(await app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-alice' } }))
-      return status.usage.deepUsed as number
+      return status.usage.used as number
     }
 
     expect(await runAbort(false)).toBe(0)
@@ -625,33 +613,32 @@ describe('billing API and quota enforcement', () => {
         uid2: 'alicesmith+retry@googlemail.com',
       },
     })
-    const ask = (mode: ChatMode, token: string) =>
+    const ask = (token: string) =>
       app.request('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ message: 'Tell me about Pulsatilla', mode }),
+        body: JSON.stringify({ message: 'Tell me about Pulsatilla' }),
       })
 
-    expect((await ask('deep', 'token-uid1')).status).toBe(200)
-    expect((await ask('deep', 'token-uid1')).status).toBe(200)
-    expect((await ask('deep', 'token-uid1')).status).toBe(402)
+    for (let i = 0; i < FREE_QUESTION_LIMIT; i++) {
+      expect((await ask('token-uid1')).status).toBe(200)
+    }
+    expect((await ask('token-uid1')).status).toBe(402)
 
     // Delete uid1 (including its per-user usage docs, matching Firestore recursiveDelete).
     expect((await app.request('/api/account', { method: 'DELETE', headers: { Authorization: 'Bearer token-uid1' } })).status).toBe(204)
     store.deleteUserDocs('uid1')
 
     // Old token for deleted uid1 is rejected immediately via checkRevoked.
-    expect((await ask('fast', 'token-uid1')).status).toBe(401)
+    expect((await ask('token-uid1')).status).toBe(401)
 
     // Signing back up under a new UID with a Gmail alias keeps the monthly usage count.
     const status = await read(await app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-uid2' } }))
-    expect(status.usage.deepUsed).toBe(2)
-    expect((await ask('deep', 'token-uid2')).status).toBe(402)
-    // Unused Fast allowance still remains available.
-    expect((await ask('fast', 'token-uid2')).status).toBe(200)
+    expect(status.usage.used).toBe(FREE_QUESTION_LIMIT)
+    expect((await ask('token-uid2')).status).toBe(402)
   })
 
-  it('enforces Free Fast quota on /api/chat/compact and releases on failure', async () => {
+  it('enforces Free quota on /api/chat/compact and releases on failure', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const compactBody = {
       history: [
@@ -669,7 +656,7 @@ describe('billing API and quota enforcement', () => {
         body: JSON.stringify(compactBody),
       })
 
-    for (let i = 0; i < FREE_FAST_LIMIT; i++) {
+    for (let i = 0; i < FREE_QUESTION_LIMIT; i++) {
       expect((await compact()).status).toBe(200)
     }
     expect((await compact()).status).toBe(402)
@@ -684,7 +671,7 @@ describe('billing API and quota enforcement', () => {
     const afterFailure = await read(
       await failed.app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-alice' } }),
     )
-    expect(afterFailure.usage.fastUsed).toBe(0)
+    expect(afterFailure.usage.used).toBe(0)
   })
 
   it('refunds quota when a /api/chat/compact request aborts while reserving or completing', async () => {
@@ -731,6 +718,6 @@ describe('billing API and quota enforcement', () => {
     })
     expect(res.status).toBe(499)
     const status = await read(await app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-alice' } }))
-    expect(status.usage.fastUsed).toBe(0)
+    expect(status.usage.used).toBe(0)
   })
 })

@@ -10,10 +10,7 @@ import { type Firestore, getFirestore } from 'firebase-admin/firestore'
 import {
   type BillingPlan,
   type BillingStatus,
-  type ChatMode,
-  FREE_DEEP_LIMIT,
-  FREE_FAST_LIMIT,
-  PRO_DEEP_LIMIT,
+  FREE_QUESTION_LIMIT,
   PRO_PRICE_LABEL,
   type SubscriptionStatus,
 } from './contracts.ts'
@@ -44,8 +41,7 @@ export interface BillingRecord {
 }
 
 export interface UsageCounts {
-  fastUsed: number
-  deepUsed: number
+  used: number
 }
 
 export interface BillingPeriod {
@@ -56,7 +52,6 @@ export interface BillingPeriod {
 
 export interface QuotaReservation {
   periodKey: string
-  mode: ChatMode
   /** Hashed canonical email tracked alongside the UID for Free monthly quotas. */
   identityKey?: string | null
 }
@@ -68,10 +63,9 @@ export type ReserveResult =
 export interface BillingStore {
   getBilling(userId: string): Promise<BillingRecord | null>
   getUsage(userId: string, periodKey: string, identityKey?: string | null): Promise<UsageCounts>
-  /** Reserve one unit of `mode` atomically if within the user's current period limit. */
+  /** Reserve one question atomically if within the user's current period limit. */
   reserve(
     userId: string,
-    mode: ChatMode,
     now: number,
     priceLabel: string,
     email?: string | null,
@@ -223,10 +217,8 @@ export function buildBillingStatus(
     currentPeriodStart: pro ? current.currentPeriodStart : null,
     currentPeriodEnd: pro ? current.currentPeriodEnd : null,
     usage: {
-      fastUsed: usage.fastUsed,
-      fastLimit: pro ? null : FREE_FAST_LIMIT,
-      deepUsed: usage.deepUsed,
-      deepLimit: pro ? PRO_DEEP_LIMIT : FREE_DEEP_LIMIT,
+      used: usage.used,
+      limit: pro ? null : FREE_QUESTION_LIMIT,
       periodEnd: period.endIso,
     },
     priceLabel,
@@ -244,10 +236,8 @@ export function disabledBillingStatus(priceLabel = PRO_PRICE_LABEL): BillingStat
     currentPeriodStart: null,
     currentPeriodEnd: null,
     usage: {
-      fastUsed: 0,
-      fastLimit: null,
-      deepUsed: 0,
-      deepLimit: 0,
+      used: 0,
+      limit: null,
       periodEnd: period.endIso,
     },
     priceLabel,
@@ -255,15 +245,9 @@ export function disabledBillingStatus(priceLabel = PRO_PRICE_LABEL): BillingStat
   }
 }
 
-/** User-facing message when a monthly Free or Pro quota is reached. */
-export function quotaExceededDetail(mode: ChatMode, status: BillingStatus): string {
-  if (status.plan === 'pro') {
-    return `You've used all ${PRO_DEEP_LIMIT} Deep analyses for this billing period. Fast questions remain available.`
-  }
-  if (mode === 'deep') {
-    return `You've used all ${FREE_DEEP_LIMIT} free Deep analyses for this month. Visit homoeolm.com to upgrade to Pro.`
-  }
-  return `You've used all ${FREE_FAST_LIMIT} free Fast questions for this month. Visit homoeolm.com to upgrade to Pro.`
+/** User-facing message when a monthly Free quota is reached. */
+export function quotaExceededDetail(_status: BillingStatus): string {
+  return `You've used all ${FREE_QUESTION_LIMIT} free questions for this month. Visit homoeolm.com to upgrade to Pro.`
 }
 
 function normalizeStatus(raw: unknown): SubscriptionStatus {
@@ -432,24 +416,26 @@ export class FirestoreBillingStore implements BillingStore {
     return snap.exists ? (snap.data() as BillingRecord) : null
   }
 
+  #readUsed(doc: { exists: boolean; get(field: string): unknown } | null): number {
+    if (!doc?.exists) return 0
+    const raw = doc.get('used')
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+    // Fallback for existing documents created before Fast and Deep quotas merged.
+    return Number(doc.get('fastUsed') ?? 0) + Number(doc.get('deepUsed') ?? 0)
+  }
+
   async getUsage(userId: string, periodKey: string, identityKey: string | null = null): Promise<UsageCounts> {
     const [userSnap, identitySnap] = await Promise.all([
       this.#usageDoc(userId, periodKey).get(),
       identityKey ? this.#identityUsageDoc(identityKey, periodKey).get() : Promise.resolve(null),
     ])
-    const userFast = userSnap.exists ? Number(userSnap.get('fastUsed') ?? 0) : 0
-    const userDeep = userSnap.exists ? Number(userSnap.get('deepUsed') ?? 0) : 0
-    const idFast = identitySnap?.exists ? Number(identitySnap.get('fastUsed') ?? 0) : 0
-    const idDeep = identitySnap?.exists ? Number(identitySnap.get('deepUsed') ?? 0) : 0
     return {
-      fastUsed: Math.max(userFast, idFast),
-      deepUsed: Math.max(userDeep, idDeep),
+      used: Math.max(this.#readUsed(userSnap), this.#readUsed(identitySnap)),
     }
   }
 
   async reserve(
     userId: string,
-    mode: ChatMode,
     now: number,
     priceLabel: string,
     email: string | null = null,
@@ -467,37 +453,22 @@ export class FirestoreBillingStore implements BillingStore {
         tx.get(usageRef),
         identityRef ? tx.get(identityRef) : Promise.resolve(null),
       ])
-      const userUsage: UsageCounts = usageSnap.exists
-        ? {
-            fastUsed: Number(usageSnap.get('fastUsed') ?? 0),
-            deepUsed: Number(usageSnap.get('deepUsed') ?? 0),
-          }
-        : { fastUsed: 0, deepUsed: 0 }
-      const identityUsage: UsageCounts = identitySnap?.exists
-        ? {
-            fastUsed: Number(identitySnap.get('fastUsed') ?? 0),
-            deepUsed: Number(identitySnap.get('deepUsed') ?? 0),
-          }
-        : { fastUsed: 0, deepUsed: 0 }
       const usage: UsageCounts = {
-        fastUsed: Math.max(userUsage.fastUsed, identityUsage.fastUsed),
-        deepUsed: Math.max(userUsage.deepUsed, identityUsage.deepUsed),
+        used: Math.max(this.#readUsed(usageSnap), this.#readUsed(identitySnap)),
       }
       const status = buildBillingStatus(record, usage, now, priceLabel)
-      const limit = mode === 'deep' ? status.usage.deepLimit : status.usage.fastLimit
-      const used = mode === 'deep' ? usage.deepUsed : usage.fastUsed
-      if (limit !== null && used >= limit) {
+      const limit = status.usage.limit
+      if (limit !== null && usage.used >= limit) {
         return { allowed: false, status }
       }
-      const nextUsage: UsageCounts =
-        mode === 'deep' ? { ...usage, deepUsed: usage.deepUsed + 1 } : { ...usage, fastUsed: usage.fastUsed + 1 }
+      const nextUsage: UsageCounts = { used: usage.used + 1 }
       tx.set(usageRef, { ...nextUsage, updatedAt: now }, { merge: true })
       if (identityRef) {
         tx.set(identityRef, { ...nextUsage, updatedAt: now }, { merge: true })
       }
       return {
         allowed: true,
-        reservation: { periodKey: period.key, mode, identityKey },
+        reservation: { periodKey: period.key, identityKey },
         status: buildBillingStatus(record, nextUsage, now, priceLabel),
       }
     })
@@ -514,13 +485,9 @@ export class FirestoreBillingStore implements BillingStore {
         identityRef ? tx.get(identityRef) : Promise.resolve(null),
       ])
       const now = Date.now()
-      const decrement = (doc: typeof snap): UsageCounts => {
-        const fastUsed = Number(doc.get('fastUsed') ?? 0)
-        const deepUsed = Number(doc.get('deepUsed') ?? 0)
-        return reservation.mode === 'deep'
-          ? { fastUsed, deepUsed: Math.max(0, deepUsed - 1) }
-          : { fastUsed: Math.max(0, fastUsed - 1), deepUsed }
-      }
+      const decrement = (doc: typeof snap): UsageCounts => ({
+        used: Math.max(0, this.#readUsed(doc) - 1),
+      })
       if (snap.exists) {
         tx.set(usageRef, { ...decrement(snap), updatedAt: now }, { merge: true })
       }

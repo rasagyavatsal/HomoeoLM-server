@@ -196,7 +196,7 @@ describe('streamed chat', () => {
   })
 })
 
-it('starts a new conversation with an empty history and defaults mode to fast', async () => {
+it('starts a new conversation with an empty history and defaults mode to deep', async () => {
   const { service, post } = setup()
 
   const first = await post({ message: 'First question?' })
@@ -204,8 +204,8 @@ it('starts a new conversation with an empty history and defaults mode to fast', 
 
   expect([first.status, second.status]).toEqual([200, 200])
   expect(service.requests.map((request) => [request.history, request.mode])).toEqual([
-    [[], 'fast'],
-    [[], 'fast'],
+    [[], 'deep'],
+    [[], 'deep'],
   ])
   expect((await read(second)).history[0].content).toBe('After clearing?')
 })
@@ -358,7 +358,7 @@ it('ignores the symptoms and diseases older Android builds send', async () => {
   const response = await post({ message: 'question', symptoms: ['thirst'], diseases: ['fever'] })
 
   expect(response.status).toBe(200)
-  expect(service.requests).toEqual([{ message: 'question', history: [], mode: 'fast' }])
+  expect(service.requests).toEqual([{ message: 'question', history: [], mode: 'deep' }])
 })
 
 describe('invalid requests are rejected before chat', () => {
