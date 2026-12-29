@@ -14,12 +14,15 @@ import {
   DEFAULT_MEMORY_MODEL,
   MemoExecutiveEngine,
   buildOpenRouterExtraBody,
+  buildSelfHostedExtraBody,
 } from './HomoeoLM.ts'
 import { DEFAULT_OPENROUTER_BASE_URL, OpenAIChatClient, pingHealth } from './llm.ts'
 import { ChatService } from './service.ts'
 
 export interface Settings {
   openrouterApiKey: string | undefined
+  executiveUrl: string | undefined
+  executiveApiKey: string | undefined
   executiveModel: string
   memoryUrl: string | undefined
   memoryApiKey: string | undefined
@@ -87,6 +90,8 @@ export function loadSettings(
   }
   return {
     openrouterApiKey: value('OPENROUTER_API_KEY'),
+    executiveUrl: value('MEMO_EM_URL') ?? value('HOMOEOLM_1_EM_URL') ?? value('HOMEOLM_1_EM_URL'),
+    executiveApiKey: value('MEMO_EM_API_KEY') ?? value('HOMOEOLM_1_EM_API_KEY') ?? value('HOMEOLM_1_EM_API_KEY'),
     executiveModel: value('MEMO_EM_MODEL') ?? value('HOMOEOLM_1_EM_MODEL') ?? value('HOMEOLM_1_EM_MODEL') ?? DEFAULT_EXECUTIVE_MODEL,
     memoryUrl: value('MEMO_MEMORY_URL') ?? value('HOMOEOLM_1_MEMORY_URL') ?? value('HOMEOLM_1_MEMORY_URL'),
     memoryApiKey: value('MEMO_MEMORY_API_KEY') ?? value('HOMOEOLM_1_MEMORY_API_KEY') ?? value('HOMEOLM_1_MEMORY_API_KEY'),
@@ -131,16 +136,35 @@ export async function buildService(settings: Settings): Promise<ChatService> {
   if ((parsedMemoryUrl.protocol !== 'http:' && parsedMemoryUrl.protocol !== 'https:') || !parsedMemoryUrl.hostname) {
     throw new ConfigurationError('MEMO_MEMORY_URL must be an http or https URL')
   }
+  const emBaseUrl = settings.executiveUrl ?? DEFAULT_OPENROUTER_BASE_URL
+  let parsedEmUrl: URL
+  try {
+    parsedEmUrl = new URL(emBaseUrl)
+  } catch {
+    throw new ConfigurationError('MEMO_EM_URL must be an http or https URL')
+  }
+  if ((parsedEmUrl.protocol !== 'http:' && parsedEmUrl.protocol !== 'https:') || !parsedEmUrl.hostname) {
+    throw new ConfigurationError('MEMO_EM_URL must be an http or https URL')
+  }
+  const isOpenRouter = parsedEmUrl.hostname === 'openrouter.ai'
+  const sameOriginAsMemory = parsedEmUrl.origin === parsedMemoryUrl.origin
+  const emApiKey = isOpenRouter
+    ? (settings.executiveApiKey ?? settings.openrouterApiKey)
+    : (settings.executiveApiKey ?? (sameOriginAsMemory ? settings.memoryApiKey : undefined))
+
   const emClient = new OpenAIChatClient({
-    baseUrl: DEFAULT_OPENROUTER_BASE_URL,
+    baseUrl: emBaseUrl,
     model: settings.executiveModel,
-    apiKey: settings.openrouterApiKey,
-    requireApiKey: true,
+    apiKey: emApiKey,
+    requireApiKey: isOpenRouter,
     apiKeyEnvName: 'OPENROUTER_API_KEY',
-    label: 'OpenRouter',
+    label: isOpenRouter ? 'OpenRouter' : 'Executive Model',
+    timeoutMs: isOpenRouter ? 120_000 : 180_000,
     maxConcurrent: 4,
     maxAttempts: 6,
-    defaultExtraBody: buildOpenRouterExtraBody(settings.executiveModel, { budget: settings.budget }),
+    defaultExtraBody: isOpenRouter
+      ? buildOpenRouterExtraBody(settings.executiveModel, { budget: settings.budget })
+      : buildSelfHostedExtraBody(settings.executiveModel),
   })
   const memClient = new OpenAIChatClient({
     baseUrl: settings.memoryUrl,
@@ -151,10 +175,20 @@ export async function buildService(settings: Settings): Promise<ChatService> {
     maxConcurrent: 8,
     maxAttempts: 6,
   })
+  const warmup = async (signal?: AbortSignal) => {
+    if (isOpenRouter || sameOriginAsMemory) {
+      return pingHealth(settings.memoryUrl!, { apiKey: settings.memoryApiKey, signal })
+    }
+    const [memOk, emOk] = await Promise.all([
+      pingHealth(settings.memoryUrl!, { apiKey: settings.memoryApiKey, signal }),
+      pingHealth(emBaseUrl, { apiKey: emApiKey, signal }),
+    ])
+    return memOk && emOk
+  }
   const engine = new MemoExecutiveEngine(emClient, memClient, {
     emMaxTokens: settings.maxOutputTokens,
     paraphrases: settings.paraphrases,
-    warmup: (signal) => pingHealth(settings.memoryUrl!, { apiKey: settings.memoryApiKey, signal }),
+    warmup,
   })
   return new ChatService({
     engine,

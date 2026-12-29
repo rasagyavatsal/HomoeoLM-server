@@ -230,6 +230,13 @@ export function buildOpenRouterExtraBody(emModel: string, { budget = false } = {
   return extraBody
 }
 
+export function buildSelfHostedExtraBody(emModel: string): Record<string, unknown> {
+  if (emModel.toLowerCase().includes('gemma-4')) {
+    return { chat_template_kwargs: { enable_thinking: false } }
+  }
+  return {}
+}
+
 function cleanText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }

@@ -569,6 +569,8 @@ describe('web origins', () => {
 describe('production dependencies', () => {
   const settings: Settings = {
     openrouterApiKey: 'openrouter-key',
+    executiveUrl: undefined,
+    executiveApiKey: undefined,
     executiveModel: 'google/gemma-4-26b-a4b-it',
     memoryUrl: 'https://memory.example/v1',
     memoryApiKey: 'memory-key',

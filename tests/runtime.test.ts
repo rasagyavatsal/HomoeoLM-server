@@ -33,6 +33,8 @@ describe('settings', () => {
 
     expect(settings).toEqual({
       openrouterApiKey: 'openrouter-key',
+      executiveUrl: undefined,
+      executiveApiKey: undefined,
       executiveModel: 'google/gemma-4-26b-a4b-it',
       memoryUrl: 'https://memo.example/v1',
       memoryApiKey: 'memory-key',
@@ -148,14 +150,63 @@ describe('settings', () => {
     }
   })
 
-  it('requires a valid http or https MEMO_MEMORY_URL and OPENROUTER_API_KEY to build the service', async () => {
+  it('requires a valid http or https MEMO_MEMORY_URL, MEMO_EM_URL, and OPENROUTER_API_KEY when using OpenRouter', async () => {
     await expect(buildService(loadSettings({ OPENROUTER_API_KEY: 'k' }, directory))).rejects.toThrow(/MEMO_MEMORY_URL/)
     await expect(buildService(loadSettings({ MEMO_MEMORY_URL: 'ftp://invalid' }, directory))).rejects.toThrow(/http or https/)
     await expect(buildService(loadSettings({ MEMO_MEMORY_URL: 'http://' }, directory))).rejects.toThrow(/http or https/)
     await expect(buildService(loadSettings({ MEMO_MEMORY_URL: 'https://memo.example/v1' }, directory))).rejects.toThrow(
       /OPENROUTER_API_KEY/,
     )
+    await expect(
+      buildService(loadSettings({ MEMO_MEMORY_URL: 'https://memo.example/v1', MEMO_EM_URL: 'ftp://bad' }, directory)),
+    ).rejects.toThrow(/MEMO_EM_URL/)
     expect(DEFAULT_HEALTH_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000)
+  })
+
+  it('supports a self-hosted co-hosted Modal executive without OPENROUTER_API_KEY', async () => {
+    const seenBodies: Record<string, unknown>[] = []
+    const seenAuth: (string | null)[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (!init?.body) return json({ status: 'ok' })
+      seenAuth.push(new Headers(init.headers).get('authorization'))
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      seenBodies.push(body)
+      if (body.model === 'gemma-3-1b-it') {
+        return json({ choices: [{ message: { content: 'Allen notes Bryonia worsens on motion.' } }] })
+      }
+      const msgs = body.messages as { role: string }[]
+      const hasToolReply = msgs.some((m) => m.role === 'tool')
+      return json({
+        choices: [
+          {
+            message: hasToolReply
+              ? { content: "Allen's Keynotes notes Bryonia worsens on motion." }
+              : {
+                  content: '',
+                  tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ask_memory', arguments: '{"questions":["Bryonia?"]}' } }],
+                },
+            finish_reason: hasToolReply ? 'stop' : 'tool_calls',
+          },
+        ],
+      })
+    })
+    const service = await buildService(
+      loadSettings(
+        {
+          MEMO_MEMORY_URL: 'https://cohosted.modal.run/v1',
+          MEMO_EM_URL: 'https://cohosted.modal.run/v1',
+          MEMO_MEMORY_API_KEY: 'shared-modal-key',
+        },
+        directory,
+      ),
+    )
+    const res = await service.chat({ message: 'Bryonia', history: [], mode: 'fast' })
+    expect(res.answer).toContain('Bryonia')
+    expect(seenAuth).toEqual(['Bearer shared-modal-key', 'Bearer shared-modal-key', 'Bearer shared-modal-key'])
+    // Executive calls send vLLM chat_template_kwargs instead of OpenRouter reasoning/provider fields.
+    expect(seenBodies[0]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } })
+    expect(seenBodies[0]).not.toHaveProperty('provider')
+    expect(seenBodies[0]).not.toHaveProperty('reasoning')
   })
 })
 
