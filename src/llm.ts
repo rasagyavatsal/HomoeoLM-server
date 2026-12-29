@@ -1,5 +1,6 @@
 /** OpenAI-compatible async chat client, JSON extractor, and health warmup helper. */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { ConfigurationError, ProviderError, ProviderTimeoutError, TokenExhaustionError, isAbort, isTimeout } from './errors.ts'
@@ -213,7 +214,8 @@ function checkFinishReason(reason: unknown, label: string): void {
 /** OpenAI-compatible chat client for OpenRouter and vLLM endpoints. */
 export class OpenAIChatClient implements ModelClient {
   readonly model: string
-  readonly usage = new UsageTracker()
+  readonly #defaultUsage = new UsageTracker()
+  readonly #chatUsage = new AsyncLocalStorage<UsageTracker>()
   readonly #url: string
   readonly #label: string
   readonly #headers: Record<string, string>
@@ -275,6 +277,15 @@ export class OpenAIChatClient implements ModelClient {
     this.#maxAttempts = Math.max(1, maxAttempts)
     this.#semaphore = new Semaphore(maxConcurrent)
     this.#defaultExtraBody = defaultExtraBody
+  }
+
+  get usage(): UsageTracker {
+    return this.#chatUsage.getStore() ?? this.#defaultUsage
+  }
+
+  /** Share the client and concurrency limit, but count only this chat's provider calls. */
+  withUsage<T>(task: () => T): T {
+    return this.#chatUsage.run(new UsageTracker(), task)
   }
 
   #buildPayload(messages: readonly ChatMessage[], options: ChatCallOptions): Record<string, unknown> {

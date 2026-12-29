@@ -158,7 +158,7 @@ export async function buildService(settings: Settings): Promise<ChatService> {
   })
   return new ChatService({
     engine,
-    getUsage: () => ({ em: emClient.usage.summary(), mem: memClient.usage.summary() }),
+    usageClients: { em: emClient, mem: memClient },
   })
 }
 

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfigurationError, ProviderError, ProviderTimeoutError, TokenExhaustionError } from '../src/errors.ts'
 import { DEFAULT_HEALTH_TIMEOUT_MS, DEFAULT_OPENROUTER_BASE_URL, OpenAIChatClient } from '../src/llm.ts'
@@ -105,6 +105,30 @@ describe('settings', () => {
 
   it.each(['0', '8193', 'many', '12.5'])('rejects MEMO_MAX_OUTPUT_TOKENS=%s', (value) => {
     expect(() => loadSettings({ MEMO_MAX_OUTPUT_TOKENS: value }, directory)).toThrow(ConfigurationError)
+  })
+
+  it('counts provider calls and tokens once per chat when requests overlap', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (!init?.body) return json({ status: 'ok' })
+      const executive = String(url).startsWith(DEFAULT_OPENROUTER_BASE_URL)
+      const content = executive
+        ? JSON.stringify({ query_type: 'remedy_query', decision: 'answer', answer: 'Sample entry' })
+        : 'A book excerpt'
+      return json({ choices: [{ message: { content } }], usage: { prompt_tokens: executive ? 20 : 8 } })
+    })
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const service = await buildService(loadSettings({ OPENROUTER_API_KEY: 'fixture', MEMO_MEMORY_URL: 'https://memo.example/v1' }, directory))
+    await Promise.all(Array.from({ length: 6 }, (_, i) =>
+      service.chat({ message: `Index entry ${i}`, history: [], mode: 'fast' }),
+    ))
+    expect(log).toHaveBeenCalledTimes(6)
+    for (const [line] of log.mock.calls) {
+      expect(JSON.parse(line)).toMatchObject({
+        event: 'HomoeoLM_chat',
+        em: { requests: 3, promptTokens: 60, failures: 0 },
+        mem: { requests: 1, promptTokens: 8, failures: 0 },
+      })
+    }
   })
 
   it('requires a valid http or https MEMO_MEMORY_URL and OPENROUTER_API_KEY to build the service', async () => {

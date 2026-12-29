@@ -15,17 +15,14 @@ import {
 import { advanceHistory, shouldCompact } from './conversation.ts'
 import { ProviderError } from './errors.ts'
 import { type MemoAnswer, type SessionMemory, type SessionState, createSessionState } from './HomoeoLM.ts'
-import type { UsageSummary } from './llm.ts'
+import type { OpenAIChatClient } from './llm.ts'
 
 /** Session identity comes from the server's verified account, never from the chat body. */
 export interface ServiceChatOptions extends ChatOptions {
   userId?: string | undefined
 }
 
-export interface EngineUsageSnapshot {
-  em: UsageSummary
-  mem: UsageSummary
-}
+type UsageClients = Record<'em' | 'mem', Pick<OpenAIChatClient, 'withUsage' | 'usage'>>
 
 export interface HomoeoLMEngine {
   readonly modelName: string
@@ -74,16 +71,6 @@ function snapshotMemory(state: SessionState): SessionMemory {
   }
 }
 
-function usageDelta(before: UsageSummary, after: UsageSummary): UsageSummary {
-  return {
-    requests: after.requests - before.requests,
-    failures: after.failures - before.failures,
-    promptTokens: after.promptTokens - before.promptTokens,
-    completionTokens: after.completionTokens - before.completionTokens,
-    cachedTokens: after.cachedTokens - before.cachedTokens,
-  }
-}
-
 /** Truncate text to at most `maxChars` UTF-16 code units without splitting surrogate pairs. */
 export function truncateWithEllipsis(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
@@ -98,24 +85,24 @@ export function truncateWithEllipsis(text: string, maxChars: number): string {
 /** Own the HomoeoLM-1 chat, compaction, warmup, and bounded multi-turn session-state cache. */
 export class ChatService {
   readonly #engine: HomoeoLMEngine
-  readonly #getUsage: (() => EngineUsageSnapshot) | undefined
+  readonly #usageClients: UsageClients | undefined
   readonly #sessions = new Map<string, CachedSession>()
   readonly #maxSessions: number
   readonly #sessionTtlMs: number
 
   constructor({
     engine,
-    getUsage,
+    usageClients,
     maxSessions = DEFAULT_MAX_SESSIONS,
     sessionTtlMs = DEFAULT_SESSION_TTL_MS,
   }: {
     engine: HomoeoLMEngine
-    getUsage?: (() => EngineUsageSnapshot) | undefined
+    usageClients?: UsageClients
     maxSessions?: number
     sessionTtlMs?: number
   }) {
     this.#engine = engine
-    this.#getUsage = getUsage
+    this.#usageClients = usageClients
     this.#maxSessions = Math.max(0, maxSessions)
     this.#sessionTtlMs = sessionTtlMs
   }
@@ -156,9 +143,14 @@ export class ChatService {
     }
   }
 
-  async chat(request: ChatRequest, { userId, onProgress, onSources, onText, signal }: ServiceChatOptions = {}): Promise<ChatResponse> {
+  chat(request: ChatRequest, options: ServiceChatOptions = {}): Promise<ChatResponse> {
+    if (!this.#usageClients) return this.#chat(request, options)
+    const { em, mem } = this.#usageClients
+    return em.withUsage(() => mem.withUsage(() => this.#chat(request, options)))
+  }
+
+  async #chat(request: ChatRequest, { userId, onProgress, onSources, onText, signal }: ServiceChatOptions): Promise<ChatResponse> {
     const startedAt = Date.now()
-    const usageBefore = this.#getUsage?.()
     const priorMemory = this.#takeSession(userId, request.summary, request.history)
     const compacted = shouldCompact(request) ? await this.compact(request, { signal }) : undefined
     const baseHistory = compacted ? compacted.history : request.history
@@ -192,16 +184,15 @@ export class ChatService {
     const nextHistory = advanceHistory(baseHistory, request.message, answer, baseSummary)
     this.#saveSession(userId, baseSummary, nextHistory, state)
 
-    if (usageBefore && this.#getUsage) {
-      const usageAfter = this.#getUsage()
+    if (this.#usageClients) {
       console.info(
         JSON.stringify({
           event: 'HomoeoLM_chat',
           mode: request.mode,
           elapsedMs: Date.now() - startedAt,
           booksCited: result.booksCited.length,
-          em: usageDelta(usageBefore.em, usageAfter.em),
-          mem: usageDelta(usageBefore.mem, usageAfter.mem),
+          em: this.#usageClients.em.usage.summary(),
+          mem: this.#usageClients.mem.usage.summary(),
         }),
       )
     }
