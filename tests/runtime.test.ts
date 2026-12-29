@@ -273,6 +273,22 @@ describe('OpenAI chat client', () => {
     await expect(client(fakeFetch(response)).chatStream([{ role: 'user', content: 'prompt' }])).rejects.toThrow(ProviderError)
   })
 
+  it.each([
+    ['length', TokenExhaustionError],
+    ['error', ProviderError],
+    ['content_filter', ProviderError],
+  ] as const)('rejects unfinished non-streamed completions ending in %s', async (reason, error) => {
+    const llm = client(fakeFetch(json({ choices: [{ message: { content: 'Partial summary' }, finish_reason: reason }] })))
+    await expect(llm.chat([])).rejects.toThrow(error)
+    expect(llm.usage.summary()).toMatchObject({ requests: 0, failures: 1 })
+  })
+
+  it('still allows an explicitly capped memory excerpt without sending the option to the provider', async () => {
+    const fetch = fakeFetch(json({ choices: [{ message: { content: 'Excerpt' }, finish_reason: 'length' }] }))
+    expect(await client(fetch).chat([], { allowTruncated: true })).toBe('Excerpt')
+    expect(fetch.calls[0]?.body).not.toHaveProperty('allowTruncated')
+  })
+
   it('repairs invalid JSON once via chatJson', async () => {
     const fetch = fakeFetch(
       json({ choices: [{ message: { content: 'Here you go, not json.' } }] }),

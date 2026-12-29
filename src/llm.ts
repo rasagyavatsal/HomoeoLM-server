@@ -97,6 +97,8 @@ export interface ChatMessage {
 }
 
 export interface ChatCallOptions {
+  /** Only for short, token-capped memory excerpts. */
+  allowTruncated?: boolean
   temperature?: number | undefined
   maxTokens?: number | undefined
   responseFormat?: Record<string, unknown> | undefined
@@ -287,6 +289,19 @@ export class OpenAIChatClient implements ModelClient {
     }
   }
 
+  async #readCompletion(response: Response, allowTruncated = false): Promise<string> {
+    const data = await readJson(response, this.#label)
+    if (!isRecord(data) || data.error != null || !Array.isArray(data.choices) || !isRecord(data.choices[0])) {
+      throw new ProviderError(`${this.#label} returned an unexpected response`)
+    }
+    const first = data.choices[0]
+    if (!(allowTruncated && first.finish_reason === 'length')) checkFinishReason(first.finish_reason, this.#label)
+    const text = isRecord(first.message) ? first.message.content : undefined
+    if (typeof text !== 'string' || !text.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
+    this.usage.record(data.usage)
+    return text
+  }
+
   async chat(messages: readonly ChatMessage[], options: ChatCallOptions = {}): Promise<string> {
     const body = JSON.stringify(this.#buildPayload(messages, options))
     const signal = options.signal
@@ -310,19 +325,7 @@ export class OpenAIChatClient implements ModelClient {
             if (!retryable || attempt + 1 >= this.#maxAttempts) throw error
             lastError = error
           } else {
-            const data = await readJson(response, this.#label)
-            this.usage.record(isRecord(data) ? data.usage : undefined)
-            const choices = isRecord(data) && Array.isArray(data.choices) ? data.choices : null
-            if (!choices || !choices.length) {
-              throw new ProviderError(`${this.#label} returned an empty response`)
-            }
-            const first = choices[0]
-            const message = isRecord(first) && isRecord(first.message) ? first.message : null
-            const content = message?.content
-            if (typeof content !== 'string') {
-              throw new ProviderError(`${this.#label} returned an unexpected response`)
-            }
-            return content
+            return await this.#readCompletion(response, options.allowTruncated)
           }
         } catch (error) {
           if (signal?.aborted || isAbort(error)) throw new DOMException(`${this.#label} request aborted`, 'AbortError')
@@ -378,15 +381,7 @@ export class OpenAIChatClient implements ModelClient {
           } else {
             const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase()
             if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
-              const data = await readJson(response, this.#label)
-              if (!isRecord(data) || data.error != null || !Array.isArray(data.choices) || !isRecord(data.choices[0])) {
-                throw new ProviderError(`${this.#label} returned an unexpected response`)
-              }
-              const first = data.choices[0]
-              checkFinishReason(first.finish_reason, this.#label)
-              const text = isRecord(first.message) ? first.message.content : undefined
-              if (typeof text !== 'string' || !text.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
-              this.usage.record(data.usage)
+              const text = await this.#readCompletion(response)
               emitted = true
               options.onToken?.(text)
               return text

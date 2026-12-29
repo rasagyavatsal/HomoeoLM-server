@@ -844,6 +844,7 @@ export class MemoExecutiveEngine {
             this.#mem.chat([{ role: 'user', content: question }], {
               temperature,
               maxTokens: this.#memMaxTokens,
+              allowTruncated: true,
               signal,
             }),
           ),

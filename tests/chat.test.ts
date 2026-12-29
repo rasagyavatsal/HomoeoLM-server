@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ChatRequestSchema, FeedbackSchema, MAX_GENERATED_ANSWER_CHARS, SavedChatSchema } from '../src/contracts.ts'
 import { advanceHistory } from '../src/conversation.ts'
-import { ProviderTimeoutError } from '../src/errors.ts'
+import { ProviderError, ProviderTimeoutError } from '../src/errors.ts'
 import type { MemoAnswer, SessionState } from '../src/HomoeoLM.ts'
 import { ChatService, type HomoeoLMEngine } from '../src/service.ts'
 
@@ -137,6 +137,12 @@ it('does not advance history when the assistant answer is blank', () => {
   expect(advanceHistory([], 'question', '   ')).toEqual([])
 })
 
+it('fails a blank answer so it cannot be billed or recorded as a completed exchange', async () => {
+  const engine = new StubEngine()
+  engine.pieces = ['  ', '\n']
+  await expect(new ChatService({ engine }).chat(request({ message: 'Question' }))).rejects.toThrow(ProviderError)
+})
+
 it('drops confirmed symptoms and diseases sent by older Android builds', () => {
   expect(request({ message: 'A weepy woman.', symptoms: ['Mind: weeping'], diseases: ['asthma'] })).toEqual({
     message: 'A weepy woman.',
@@ -190,6 +196,21 @@ describe('compaction', () => {
 
     expect(summary).toHaveLength(4_000)
     expect(summary.endsWith('…')).toBe(true)
+  })
+
+  it('does not discard earlier turns or answer when compaction returns a blank summary', async () => {
+    const engine = new StubEngine()
+    engine.summaryReply = '  \n '
+    const service = new ChatService({ engine })
+    const original = request({ message: 'Next?', history: long(16), summary: 'Prior context.' })
+    await expect(service.chat(original)).rejects.toThrow(ProviderError)
+    expect(engine.calls).toHaveLength(0)
+    expect(original.history).toEqual(long(16))
+
+    engine.summaryReply = 'Complete summary.'
+    const result = await service.chat(original)
+    expect(result.compacted?.summary).toBe('Complete summary.')
+    expect(engine.compactions.at(-1)).toEqual({ historyLength: 14, summary: 'Prior context.' })
   })
 
   it('propagates engine failures', async () => {

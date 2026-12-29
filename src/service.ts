@@ -13,6 +13,7 @@ import {
   MAX_TURN_CHARS,
 } from './contracts.ts'
 import { advanceHistory, shouldCompact } from './conversation.ts'
+import { ProviderError } from './errors.ts'
 import { type MemoAnswer, type SessionMemory, type SessionState, createSessionState } from './HomoeoLM.ts'
 import type { UsageSummary } from './llm.ts'
 
@@ -182,10 +183,9 @@ export class ChatService {
     })
 
     const answer = truncateWithEllipsis(result.answer.trim(), MAX_GENERATED_ANSWER_CHARS)
-    if (answer) {
-      const nextHistory = advanceHistory(baseHistory, request.message, answer, baseSummary)
-      this.#saveSession(baseSummary, nextHistory, state)
-    }
+    if (!answer) throw new ProviderError('Executive model returned an empty response')
+    const nextHistory = advanceHistory(baseHistory, request.message, answer, baseSummary)
+    this.#saveSession(baseSummary, nextHistory, state)
 
     if (usageBefore && this.#getUsage) {
       const usageAfter = this.#getUsage()
@@ -214,6 +214,7 @@ export class ChatService {
   async compact({ history, summary }: CompactRequest, { signal }: { signal?: AbortSignal } = {}): Promise<CompactResponse> {
     const older = { history: history.slice(0, -KEPT_TURNS), summary }
     const condensed = truncateWithEllipsis((await this.#engine.compact(older, { signal })).trim(), MAX_TURN_CHARS)
+    if (!condensed) throw new ProviderError('Executive model returned an empty summary')
     return { summary: condensed, history: history.slice(-KEPT_TURNS) }
   }
 }
