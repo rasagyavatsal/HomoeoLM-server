@@ -17,6 +17,11 @@ import { ProviderError } from './errors.ts'
 import { type MemoAnswer, type SessionMemory, type SessionState, createSessionState } from './HomoeoLM.ts'
 import type { UsageSummary } from './llm.ts'
 
+/** Session identity comes from the server's verified account, never from the chat body. */
+export interface ServiceChatOptions extends ChatOptions {
+  userId?: string | undefined
+}
+
 export interface EngineUsageSnapshot {
   em: UsageSummary
   mem: UsageSummary
@@ -51,8 +56,8 @@ interface CachedSession {
   memory: SessionMemory
 }
 
-function sessionKey(summary: string | undefined, history: readonly ChatTurn[]): string {
-  return createHash('sha256').update(JSON.stringify([summary ?? '', history])).digest('hex')
+function sessionKey(userId: string, summary: string | undefined, history: readonly ChatTurn[]): string {
+  return createHash('sha256').update(JSON.stringify([userId, summary ?? '', history])).digest('hex')
 }
 
 function snapshotMemory(state: SessionState): SessionMemory {
@@ -124,9 +129,9 @@ export class ChatService {
     return this.#engine.warm(signal)
   }
 
-  #takeSession(summary: string | undefined, history: readonly ChatTurn[]): SessionMemory | undefined {
-    if (!history.length && !summary) return undefined
-    const key = sessionKey(summary, history)
+  #takeSession(userId: string | undefined, summary: string | undefined, history: readonly ChatTurn[]): SessionMemory | undefined {
+    if (!userId || (!history.length && !summary)) return undefined
+    const key = sessionKey(userId, summary, history)
     const entry = this.#sessions.get(key)
     if (!entry) return undefined
     if (Date.now() - entry.savedAt > this.#sessionTtlMs) {
@@ -139,9 +144,9 @@ export class ChatService {
     return entry.memory
   }
 
-  #saveSession(summary: string | undefined, history: readonly ChatTurn[], state: SessionState): void {
-    if (!this.#maxSessions || !history.length) return
-    const key = sessionKey(summary, history)
+  #saveSession(userId: string | undefined, summary: string | undefined, history: readonly ChatTurn[], state: SessionState): void {
+    if (!userId || !this.#maxSessions || !history.length) return
+    const key = sessionKey(userId, summary, history)
     this.#sessions.delete(key)
     this.#sessions.set(key, { savedAt: Date.now(), memory: snapshotMemory(state) })
     while (this.#sessions.size > this.#maxSessions) {
@@ -151,10 +156,10 @@ export class ChatService {
     }
   }
 
-  async chat(request: ChatRequest, { onProgress, onSources, onText, signal }: ChatOptions = {}): Promise<ChatResponse> {
+  async chat(request: ChatRequest, { userId, onProgress, onSources, onText, signal }: ServiceChatOptions = {}): Promise<ChatResponse> {
     const startedAt = Date.now()
     const usageBefore = this.#getUsage?.()
-    const priorMemory = this.#takeSession(request.summary, request.history)
+    const priorMemory = this.#takeSession(userId, request.summary, request.history)
     const compacted = shouldCompact(request) ? await this.compact(request, { signal }) : undefined
     const baseHistory = compacted ? compacted.history : request.history
     const baseSummary = compacted ? compacted.summary : request.summary
@@ -185,7 +190,7 @@ export class ChatService {
     const answer = truncateWithEllipsis(result.answer.trim(), MAX_GENERATED_ANSWER_CHARS)
     if (!answer) throw new ProviderError('Executive model returned an empty response')
     const nextHistory = advanceHistory(baseHistory, request.message, answer, baseSummary)
-    this.#saveSession(baseSummary, nextHistory, state)
+    this.#saveSession(userId, baseSummary, nextHistory, state)
 
     if (usageBefore && this.#getUsage) {
       const usageAfter = this.#getUsage()

@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { createApp } from '../src/app.ts'
 import { ChatRequestSchema, FeedbackSchema, MAX_GENERATED_ANSWER_CHARS, SavedChatSchema } from '../src/contracts.ts'
 import { advanceHistory } from '../src/conversation.ts'
 import { ProviderError, ProviderTimeoutError } from '../src/errors.ts'
 import type { MemoAnswer, SessionState } from '../src/HomoeoLM.ts'
 import { ChatService, type HomoeoLMEngine } from '../src/service.ts'
+import { fakeAccounts } from './fakes.ts'
 
 const request = (input: Record<string, unknown>) => ChatRequestSchema.parse(input)
 
@@ -223,6 +225,42 @@ describe('compaction', () => {
 })
 
 describe('multi-turn session state persistence', () => {
+  it('keeps cached clues separate for two accounts with identical visible exchanges', async () => {
+    const engine = new StubEngine()
+    const original = engine.answer.bind(engine)
+    const seen: string[][] = []
+    vi.spyOn(engine, 'answer').mockImplementation(async (query, state, options) => {
+      seen.push([...state.accumulatedClues])
+      state.accumulatedClues.push(`run ${seen.length}`)
+      return original(query, state, options)
+    })
+    const service = new ChatService({ engine })
+    const accounts = fakeAccounts()
+    const app = createApp({ getService: async () => service, getAccounts: () => accounts })
+    const history = advanceHistory([], 'Same question', engine.pieces.join(''))
+    for (const [user, stream, followUp] of [
+      ['one', true, false], ['two', false, false], ['one', false, true], ['two', true, true],
+    ] as const) {
+      const response = await app.request('/api/chat', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer token-${user}`,
+          Accept: stream ? 'text/event-stream' : 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(followUp ? { message: 'More?', history } : { message: 'Same question' }),
+      })
+      expect(response.status).toBe(200)
+      await response.text()
+    }
+    // A server running without accounts can still use explicit history, but cannot
+    // establish that the next request came from the same person.
+    await service.chat(request({ message: 'Same question' }))
+    await service.chat(request({ message: 'More?', history }))
+    expect(seen).toEqual([[], [], ['run 1'], ['run 2'], [], []])
+    expect(engine.calls.at(-1)?.state.turns).toEqual(history)
+  })
+
   it('carries clues, facts, candidates, confirmed remedies, and memCache across turns without leaking failed turns', async () => {
     const seen: { clues: string[]; facts: number; candidates: number; remedies: string[]; cacheSize: number }[] = []
     let turn = 0
@@ -259,10 +297,11 @@ describe('multi-turn session state persistence', () => {
     }
     const service = new ChatService({ engine })
 
-    await service.chat(request({ message: 'Headache worse motion' }))
+    const account = { userId: 'one' }
+    await service.chat(request({ message: 'Headache worse motion' }), account)
     const history1 = advanceHistory([], 'Headache worse motion', 'Reply 1')
-    await expect(service.chat(request({ message: 'Retry?', history: history1 }))).rejects.toBeInstanceOf(ProviderTimeoutError)
-    await service.chat(request({ message: 'Thirst?', history: history1 }))
+    await expect(service.chat(request({ message: 'Retry?', history: history1 }), account)).rejects.toBeInstanceOf(ProviderTimeoutError)
+    await service.chat(request({ message: 'Thirst?', history: history1 }), account)
 
     expect(seen).toEqual([
       { clues: [], facts: 0, candidates: 0, remedies: [], cacheSize: 0 },

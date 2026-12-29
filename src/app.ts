@@ -22,10 +22,10 @@ import {
   usageIdentityKey,
 } from './billing.ts'
 import { type Settings, buildService, loadAccounts, loadBilling, loadSettings } from './runtime.ts'
+import type { ServiceChatOptions } from './service.ts'
 import {
   type BookCatalog,
   type ChatList,
-  type ChatOptions,
   type ChatRequest,
   ChatRequestSchema,
   type ChatResponse,
@@ -57,7 +57,7 @@ import {
 } from './errors.ts'
 
 export interface ChatHandler {
-  chat(request: ChatRequest, options?: ChatOptions): Promise<ChatResponse>
+  chat(request: ChatRequest, options?: ServiceChatOptions): Promise<ChatResponse>
   compact(request: CompactRequest, options?: { signal?: AbortSignal }): Promise<CompactResponse>
   warmup?(options?: { signal?: AbortSignal }): Promise<boolean>
 }
@@ -487,7 +487,8 @@ export function createApp(
     }
 
     const billing = dependencies.getBilling?.() ?? null
-    const billedUserId = billing ? (c.get('userId' as never) as string | undefined) : undefined
+    const userId = c.get('userId' as never) as string | undefined
+    const billedUserId = billing ? userId : undefined
     const billedEmail = billing ? (c.get('email' as never) as string | null | undefined) : undefined
     let reservation: QuotaReservation | undefined
     if (billing && billedUserId) {
@@ -560,6 +561,7 @@ export function createApp(
         let receivedText = false
         try {
           const response = await service.chat(request, {
+            userId,
             onProgress: (stage) => send('progress', { stage }),
             onSources: (sources) => send('sources', sources),
             onText: (text) => {
@@ -592,7 +594,7 @@ export function createApp(
     }
 
     try {
-      const response = await service.chat(request, { signal: clientSignal })
+      const response = await service.chat(request, { userId, signal: clientSignal })
       clientSignal.throwIfAborted()
       return c.json(complete(response))
     } catch (error) {
