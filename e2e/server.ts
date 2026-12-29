@@ -96,6 +96,18 @@ const billing =
         priceLabel: process.env.PRO_PRICE_LABEL?.trim() || PRO_PRICE_LABEL,
       })
     : null
+function isLoopbackUrl(raw: string | undefined): boolean {
+  if (!raw?.trim()) return false
+  try {
+    const { hostname } = new URL(raw.trim())
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
+
+const localSelfHosted = live && isLoopbackUrl(process.env.MEMO_EM_URL)
+const perMinuteLimit = Number(process.env.E2E_CHAT_LIMIT ?? '') || CHAT_LIMIT
 const app = createApp(
   {
     getService: live ? productionDependencies().getService : async () => service,
@@ -104,8 +116,8 @@ const app = createApp(
     getWebOrigins: () => [WEB_E2E_URL, 'http://127.0.0.1:5000', 'http://127.0.0.1:5173'],
   },
   {
-    rateLimiter: new RateLimiter([{ limit: CHAT_LIMIT, windowMs: 60_000 }]),
-    totalRateLimiter: live ? new RateLimiter([{ limit: 20, windowMs: 60 * 60_000 }]) : null,
+    rateLimiter: new RateLimiter([{ limit: perMinuteLimit, windowMs: 60_000 }]),
+    totalRateLimiter: live && !localSelfHosted ? new RateLimiter([{ limit: 20, windowMs: 60 * 60_000 }]) : null,
   },
 )
 
