@@ -92,9 +92,40 @@ class Semaphore {
   }
 }
 
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: {
+    name: string
+    arguments: string
+  }
+}
+
+export interface ToolDefinition {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+export type ToolChoice =
+  | 'auto'
+  | 'none'
+  | 'required'
+  | {
+      type: 'function'
+      function: {
+        name: string
+      }
+    }
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string | null
+  tool_calls?: readonly ToolCall[] | undefined
+  tool_call_id?: string | undefined
 }
 
 export interface ChatCallOptions {
@@ -103,6 +134,8 @@ export interface ChatCallOptions {
   temperature?: number | undefined
   maxTokens?: number | undefined
   responseFormat?: Record<string, unknown> | undefined
+  tools?: readonly ToolDefinition[] | undefined
+  toolChoice?: ToolChoice | undefined
   extraBody?: Record<string, unknown> | undefined
   signal?: AbortSignal | undefined
 }
@@ -111,11 +144,19 @@ export interface StreamCallOptions extends ChatCallOptions {
   onToken?: ((chunk: string) => void) | undefined
 }
 
+export interface ChatTurnResult {
+  content: string
+  toolCalls: ToolCall[]
+  finishReason: string | null
+}
+
 export interface ModelClient {
   readonly model: string
   chat(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<string>
   chatJson(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<unknown>
   chatStream?(messages: readonly ChatMessage[], options?: StreamCallOptions): Promise<string>
+  chatTurn?(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<ChatTurnResult>
+  chatTurnStream?(messages: readonly ChatMessage[], options?: StreamCallOptions): Promise<ChatTurnResult>
 }
 
 /** Parse JSON from an LLM completion, stripping optional markdown code fences or surrounding prose. */
@@ -204,11 +245,31 @@ export async function pingHealth(
   }
 }
 
-/** A text answer can only finish normally with a stop reason or a separate DONE marker. */
-function checkFinishReason(reason: unknown, label: string): void {
-  if (reason == null || reason === 'stop') return
+/** A text answer can only finish normally with a stop reason (or tool_calls on tool turns) or a separate DONE marker. */
+function checkFinishReason(reason: unknown, label: string, { allowToolCalls = false } = {}): void {
+  if (reason == null || reason === 'stop' || (allowToolCalls && reason === 'tool_calls')) return
   if (reason === 'length') throw new TokenExhaustionError()
   throw new ProviderError(`${label} did not finish the answer`, { retryable: reason === 'error' })
+}
+
+function parseToolCalls(raw: unknown): ToolCall[] {
+  if (!Array.isArray(raw)) return []
+  const calls: ToolCall[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i]
+    if (!isRecord(item) || !isRecord(item.function)) continue
+    const name = typeof item.function.name === 'string' ? item.function.name.trim() : ''
+    if (!name) continue
+    const args =
+      typeof item.function.arguments === 'string'
+        ? item.function.arguments
+        : item.function.arguments != null
+          ? JSON.stringify(item.function.arguments)
+          : '{}'
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `call_${i + 1}`
+    calls.push({ id, type: 'function', function: { name, arguments: args } })
+  }
+  return calls
 }
 
 /** OpenAI-compatible chat client for OpenRouter and vLLM endpoints. */
@@ -295,22 +356,247 @@ export class OpenAIChatClient implements ModelClient {
       temperature: options.temperature ?? 0.4,
       max_tokens: options.maxTokens ?? 2_048,
       ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
+      ...(options.tools?.length ? { tools: options.tools } : {}),
+      ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
       ...this.#defaultExtraBody,
       ...(options.extraBody ?? {}),
     }
   }
 
-  async #readCompletion(response: Response, allowTruncated = false): Promise<string> {
+  async #readTurnCompletion(response: Response, { allowTruncated = false, allowToolCalls = false } = {}): Promise<ChatTurnResult> {
     const data = await readJson(response, this.#label)
     if (!isRecord(data) || data.error != null || !Array.isArray(data.choices) || !isRecord(data.choices[0])) {
       throw new ProviderError(`${this.#label} returned an unexpected response`)
     }
     const first = data.choices[0]
-    if (!(allowTruncated && first.finish_reason === 'length')) checkFinishReason(first.finish_reason, this.#label)
-    const text = isRecord(first.message) ? first.message.content : undefined
-    if (typeof text !== 'string' || !text.trim()) throw new ProviderError(`${this.#label} returned an empty response`)
+    if (!(allowTruncated && first.finish_reason === 'length')) {
+      checkFinishReason(first.finish_reason, this.#label, { allowToolCalls })
+    }
+    const message = isRecord(first.message) ? first.message : {}
+    const content = typeof message.content === 'string' ? message.content : ''
+    const toolCalls = allowToolCalls ? parseToolCalls(message.tool_calls) : []
+    if (!content.trim() && !toolCalls.length) {
+      throw new ProviderError(`${this.#label} returned an empty response`)
+    }
     this.usage.record(data.usage)
-    return text
+    return {
+      content,
+      toolCalls,
+      finishReason: typeof first.finish_reason === 'string' ? first.finish_reason : null,
+    }
+  }
+
+  async #readCompletion(response: Response, allowTruncated = false): Promise<string> {
+    const turn = await this.#readTurnCompletion(response, { allowTruncated, allowToolCalls: false })
+    return turn.content
+  }
+
+  async chatTurn(messages: readonly ChatMessage[], options: ChatCallOptions = {}): Promise<ChatTurnResult> {
+    const body = JSON.stringify(this.#buildPayload(messages, options))
+    const signal = options.signal
+    return this.#semaphore.run(signal, async () => {
+      let lastError: unknown
+      for (let attempt = 0; attempt < this.#maxAttempts; attempt++) {
+        if (signal?.aborted) throw new DOMException(`${this.#label} request aborted`, 'AbortError')
+        try {
+          const response = await send(
+            this.#fetch,
+            this.#url,
+            { method: 'POST', headers: this.#headers, body },
+            { label: this.#label, timeoutMs: this.#timeoutMs, signal },
+          )
+          if (response.status >= 400) {
+            const retryable = RETRYABLE_STATUS_CODES.has(response.status)
+            const error =
+              response.status === 408 || response.status === 504
+                ? new ProviderTimeoutError(`${this.#label} request timed out`)
+                : new ProviderError(`${this.#label} request failed with status ${response.status}`, { retryable })
+            if (!retryable || attempt + 1 >= this.#maxAttempts) throw error
+            lastError = error
+          } else {
+            return await this.#readTurnCompletion(response, {
+              allowTruncated: options.allowTruncated,
+              allowToolCalls: true,
+            })
+          }
+        } catch (error) {
+          if (signal?.aborted || isAbort(error)) throw new DOMException(`${this.#label} request aborted`, 'AbortError')
+          lastError = error
+          const retryable =
+            error instanceof ProviderTimeoutError || (error instanceof ProviderError && error.retryable) || isTimeout(error)
+          if (!retryable || attempt + 1 >= this.#maxAttempts) {
+            this.usage.failures++
+            throw error
+          }
+        }
+        await backoffSleep(attempt, signal)
+      }
+      this.usage.failures++
+      throw lastError instanceof Error ? lastError : new ProviderError(`${this.#label} request failed`)
+    })
+  }
+
+  async chatTurnStream(messages: readonly ChatMessage[], options: StreamCallOptions = {}): Promise<ChatTurnResult> {
+    const payload = {
+      ...this.#buildPayload(messages, options),
+      stream: true,
+      stream_options: { include_usage: true },
+    }
+    const body = JSON.stringify(payload)
+    const signal = options.signal
+    return this.#semaphore.run(signal, async () => {
+      let lastError: unknown
+      for (let attempt = 0; attempt < this.#maxAttempts; attempt++) {
+        if (signal?.aborted) throw new DOMException(`${this.#label} request aborted`, 'AbortError')
+        let emitted = false
+        const idle = idleTimeout(this.#idleTimeoutMs)
+        const combined = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal
+        try {
+          const response = await send(
+            this.#fetch,
+            this.#url,
+            {
+              method: 'POST',
+              headers: { ...this.#headers, Accept: 'text/event-stream' },
+              body,
+            },
+            { label: this.#label, timeoutMs: this.#streamTimeoutMs, signal: combined },
+          )
+          if (response.status >= 400) {
+            const retryable = RETRYABLE_STATUS_CODES.has(response.status)
+            const error =
+              response.status === 408 || response.status === 504
+                ? new ProviderTimeoutError(`${this.#label} request timed out`)
+                : new ProviderError(`${this.#label} request failed with status ${response.status}`, { retryable })
+            if (!retryable || attempt + 1 >= this.#maxAttempts) throw error
+            lastError = error
+          } else {
+            const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase()
+            if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
+              const turn = await this.#readTurnCompletion(response, { allowToolCalls: true })
+              if (!turn.toolCalls.length && turn.content.trim()) {
+                emitted = true
+                options.onToken?.(turn.content)
+              }
+              return turn
+            }
+
+            let content = ''
+            let leadingWhitespace = ''
+            let seenNonWhitespace = false
+            const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>()
+            let usage: unknown
+            let complete = false
+            let finishReason: string | null = null
+            const markComplete = () => { complete = true }
+
+            for await (const event of readEvents(response, this.#label, { onData: idle.touch, onDone: markComplete })) {
+              if (isRecord(event) && event.error != null) {
+                throw new ProviderError(`${this.#label} stream failed`)
+              }
+              if (isRecord(event) && isRecord(event.usage)) {
+                usage = event.usage
+              }
+              const choices = isRecord(event) ? event.choices : undefined
+              if (!Array.isArray(choices)) {
+                throw new ProviderError(`${this.#label} returned an unexpected stream event`)
+              }
+              if (!choices.length) continue
+              const choice = choices[0]
+              if (!isRecord(choice)) {
+                throw new ProviderError(`${this.#label} returned an unexpected stream event`)
+              }
+              const deltaObj = isRecord(choice.delta) ? choice.delta : undefined
+              const deltaContent = deltaObj ? deltaObj.content : undefined
+              if (deltaContent != null && typeof deltaContent !== 'string') {
+                throw new ProviderError(`${this.#label} returned an unexpected stream event`)
+              }
+              const deltaTools = deltaObj ? deltaObj.tool_calls : undefined
+              if (deltaTools != null) {
+                if (!Array.isArray(deltaTools)) {
+                  throw new ProviderError(`${this.#label} returned an unexpected stream event`)
+                }
+                for (let i = 0; i < deltaTools.length; i++) {
+                  const tc = deltaTools[i]
+                  if (!isRecord(tc)) continue
+                  const idx = typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0 ? tc.index : i
+                  const acc = toolCallsByIndex.get(idx) ?? { id: '', name: '', arguments: '' }
+                  if (typeof tc.id === 'string' && tc.id) acc.id = tc.id
+                  if (isRecord(tc.function)) {
+                    if (typeof tc.function.name === 'string' && tc.function.name) acc.name += tc.function.name
+                    if (typeof tc.function.arguments === 'string' && tc.function.arguments) {
+                      acc.arguments += tc.function.arguments
+                    }
+                  }
+                  toolCallsByIndex.set(idx, acc)
+                }
+              }
+              if (typeof deltaContent === 'string' && deltaContent) {
+                content += deltaContent
+                // Buffer leading whitespace so a tool-call turn never leaks stray newlines to the client.
+                if (!toolCallsByIndex.size) {
+                  if (!seenNonWhitespace) {
+                    if (deltaContent.trim()) {
+                      seenNonWhitespace = true
+                      const flush = leadingWhitespace + deltaContent
+                      leadingWhitespace = ''
+                      emitted = true
+                      options.onToken?.(flush)
+                    } else {
+                      leadingWhitespace += deltaContent
+                    }
+                  } else {
+                    emitted = true
+                    options.onToken?.(deltaContent)
+                  }
+                }
+              }
+              checkFinishReason(choice.finish_reason, this.#label, { allowToolCalls: true })
+              if (choice.finish_reason === 'stop' || choice.finish_reason === 'tool_calls') {
+                complete = true
+                finishReason = choice.finish_reason
+              }
+            }
+            if (!complete) throw new ProviderError(`${this.#label} stream ended before the answer finished`)
+            const toolCalls: ToolCall[] = [...toolCallsByIndex.entries()]
+              .sort(([a], [b]) => a - b)
+              .map(([idx, acc]): ToolCall | null => {
+                const name = acc.name.trim()
+                if (!name) return null
+                return {
+                  id: acc.id.trim() || `call_${idx + 1}`,
+                  type: 'function',
+                  function: { name, arguments: acc.arguments || '{}' },
+                }
+              })
+              .filter((tc): tc is ToolCall => tc !== null)
+            if (!content.trim() && !toolCalls.length) {
+              throw new ProviderError(`${this.#label} returned an empty response`)
+            }
+            this.usage.record(usage)
+            return { content, toolCalls, finishReason }
+          }
+        } catch (error) {
+          if (signal?.aborted || isAbort(error)) throw new DOMException(`${this.#label} request aborted`, 'AbortError')
+          if (error instanceof TokenExhaustionError || emitted) {
+            this.usage.failures++
+            throw error
+          }
+          lastError = error
+          const retryable =
+            error instanceof ProviderTimeoutError || (error instanceof ProviderError && error.retryable) || isTimeout(error)
+          if (!retryable || attempt + 1 >= this.#maxAttempts) {
+            this.usage.failures++
+            throw error
+          }
+        } finally {
+          idle.clear()
+        }
+        await backoffSleep(attempt, signal)
+      }
+      this.usage.failures++
+      throw lastError instanceof Error ? lastError : new ProviderError(`${this.#label} request failed`)
+    })
   }
 
   async chat(messages: readonly ChatMessage[], options: ChatCallOptions = {}): Promise<string> {

@@ -111,10 +111,27 @@ describe('settings', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!init?.body) return json({ status: 'ok' })
       const executive = String(url).startsWith(DEFAULT_OPENROUTER_BASE_URL)
-      const content = executive
-        ? JSON.stringify({ query_type: 'remedy_query', decision: 'answer', answer: 'Sample entry' })
-        : 'A book excerpt'
-      return json({ choices: [{ message: { content } }], usage: { prompt_tokens: executive ? 20 : 8 } })
+      if (!executive) {
+        return json({ choices: [{ message: { content: 'A book excerpt' } }], usage: { prompt_tokens: 8 } })
+      }
+      const body = JSON.parse(String(init.body)) as { messages?: { role: string }[] }
+      const hasToolReply = body.messages?.some((m) => m.role === 'tool')
+      const message = hasToolReply
+        ? { content: 'Sample entry' }
+        : {
+            content: '',
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'ask_memory', arguments: JSON.stringify({ questions: ['Index query?'] }) },
+              },
+            ],
+          }
+      return json({
+        choices: [{ message, finish_reason: hasToolReply ? 'stop' : 'tool_calls' }],
+        usage: { prompt_tokens: 20 },
+      })
     })
     const log = vi.spyOn(console, 'info').mockImplementation(() => {})
     const service = await buildService(loadSettings({ OPENROUTER_API_KEY: 'fixture', MEMO_MEMORY_URL: 'https://memo.example/v1' }, directory))
@@ -125,7 +142,7 @@ describe('settings', () => {
     for (const [line] of log.mock.calls) {
       expect(JSON.parse(line)).toMatchObject({
         event: 'HomoeoLM_chat',
-        em: { requests: 3, promptTokens: 60, failures: 0 },
+        em: { requests: 2, promptTokens: 40, failures: 0 },
         mem: { requests: 1, promptTokens: 8, failures: 0 },
       })
     }
@@ -418,5 +435,73 @@ describe('OpenAI chat client', () => {
     await expect(
       client(fetch, { streamTimeoutMs, idleTimeoutMs }).chatStream([{ role: 'user', content: 'prompt' }]),
     ).rejects.toBeInstanceOf(ProviderTimeoutError)
+  })
+
+  it('streams tool_calls incrementally without leaking leading whitespace and falls back cleanly on JSON responses', async () => {
+    const fetch = fakeFetch(
+      sse(
+        { choices: [{ delta: { content: ' \n' } }] },
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_abc', type: 'function', function: { name: 'ask_memory', arguments: '{"questions":[' } },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [{ index: 0, function: { arguments: '"Bryonia?"]}' } }],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        },
+      ),
+      json({
+        choices: [
+          {
+            message: {
+              content: '',
+              tool_calls: [{ id: 'call_json', type: 'function', function: { name: 'ask_memory', arguments: '{"questions":["Q?"]}' } }],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      }),
+    )
+    const llm = client(fetch)
+    const emitted: string[] = []
+
+    const streamed = await llm.chatTurnStream([{ role: 'user', content: 'Bryonia' }], {
+      onToken: (chunk) => emitted.push(chunk),
+    })
+    expect(emitted).toEqual([])
+    expect(streamed).toEqual({
+      content: ' \n',
+      toolCalls: [{ id: 'call_abc', type: 'function', function: { name: 'ask_memory', arguments: '{"questions":["Bryonia?"]}' } }],
+      finishReason: 'tool_calls',
+    })
+
+    const jsonFallback = await llm.chatTurnStream([{ role: 'user', content: 'Q' }], {
+      onToken: (chunk) => emitted.push(chunk),
+    })
+    expect(emitted).toEqual([])
+    expect(jsonFallback.toolCalls).toEqual([
+      { id: 'call_json', type: 'function', function: { name: 'ask_memory', arguments: '{"questions":["Q?"]}' } },
+    ])
+  })
+
+  it('rejects length-truncated and empty tool turns', async () => {
+    const lenClient = client(fakeFetch(json({ choices: [{ message: { content: 'cut' }, finish_reason: 'length' }] })))
+    await expect(lenClient.chatTurn([{ role: 'user', content: 'hi' }])).rejects.toThrow(TokenExhaustionError)
+
+    const emptyClient = client(fakeFetch(json({ choices: [{ message: { content: '  ' }, finish_reason: 'stop' }] })))
+    await expect(emptyClient.chatTurn([{ role: 'user', content: 'hi' }])).rejects.toThrow(ProviderError)
   })
 })

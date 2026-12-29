@@ -2,51 +2,78 @@ import { describe, expect, it } from 'vitest'
 
 import { BOOKS, detectBooksCited, extractRemediesFromText } from '../src/books.ts'
 import {
+  ASK_MEMORY_TOOL,
   MemoExecutiveEngine,
-  buildFinalSynthesisMarkdownPrompt,
+  buildExecutiveSystemPrompt,
   buildOpenRouterExtraBody,
-  buildStage1GroundingPrompt,
   classifyQuery,
   compactionPrompt,
   computeCandidateIdkStreaks,
   computeDeadEnds,
   createSessionState,
+  extractFollowUpQuestions,
+  extractLeadingRemedies,
   isIdk,
   parseStreamedSynthesis,
   pickBestCandidates,
 } from '../src/HomoeoLM.ts'
-import { extractJson, type ChatMessage, type ModelClient } from '../src/llm.ts'
+import {
+  extractJson,
+  type ChatCallOptions,
+  type ChatMessage,
+  type ChatTurnResult,
+  type ModelClient,
+  type StreamCallOptions,
+  type ToolCall,
+} from '../src/llm.ts'
+
+function askMemoryCall(questions: string[], id = 'call_1'): ToolCall {
+  return {
+    id,
+    type: 'function',
+    function: {
+      name: 'ask_memory',
+      arguments: JSON.stringify({ questions }),
+    },
+  }
+}
 
 class ScriptedModel implements ModelClient {
   readonly model: string
-  readonly calls: ChatMessage[][] = []
-  readonly #jsonQueue: unknown[]
+  readonly calls: { messages: ChatMessage[]; options: ChatCallOptions | undefined }[] = []
+  readonly #turns: ChatTurnResult[]
   readonly #textQueue: string[]
 
-  constructor(model: string, { json = [], text = [] }: { json?: unknown[]; text?: string[] }) {
+  constructor(model: string, { turns = [], text = [] }: { turns?: ChatTurnResult[]; text?: string[] }) {
     this.model = model
-    this.#jsonQueue = [...json]
+    this.#turns = [...turns]
     this.#textQueue = [...text]
   }
 
-  async chat(messages: readonly ChatMessage[]): Promise<string> {
-    this.calls.push([...messages])
+  async chat(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<string> {
+    this.calls.push({ messages: [...messages], options })
     const next = this.#textQueue.shift()
     if (next === undefined) throw new Error(`unexpected chat call on ${this.model}`)
     return next
   }
 
-  async chatJson(messages: readonly ChatMessage[]): Promise<unknown> {
-    this.calls.push([...messages])
-    const next = this.#jsonQueue.shift()
-    if (next === undefined) throw new Error(`unexpected chatJson call on ${this.model}`)
+  async chatJson(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<unknown> {
+    return extractJson(await this.chat(messages, options))
+  }
+
+  async chatTurn(messages: readonly ChatMessage[], options?: ChatCallOptions): Promise<ChatTurnResult> {
+    this.calls.push({ messages: [...messages], options })
+    const next = this.#turns.shift()
+    if (next === undefined) throw new Error(`unexpected chatTurn call on ${this.model}`)
     return next
   }
 
-  async chatStream(messages: readonly ChatMessage[], options?: { onToken?: ((chunk: string) => void) | undefined }): Promise<string> {
-    const text = await this.chat(messages)
-    options?.onToken?.(text)
-    return text
+  async chatTurnStream(messages: readonly ChatMessage[], options?: StreamCallOptions): Promise<ChatTurnResult> {
+    const turn = await this.chatTurn(messages, options)
+    if (!turn.toolCalls.length && turn.content) {
+      options?.onToken?.(turn.content)
+    }
+    return turn
   }
 }
 
@@ -89,7 +116,7 @@ describe('books and text helpers', () => {
     expect(() => extractJson('not json at all')).toThrow()
   })
 
-  it('classifies queries and parses streamed synthesis sections', () => {
+  it('classifies queries and extracts follow-ups and leading remedies', () => {
     expect(classifyQuery('Arsenicum album', createSessionState())).toBe('remedy_query')
     expect(classifyQuery('Petroleum', createSessionState())).toBe('remedy_query')
     expect(classifyQuery('Tell me about Petroleum', createSessionState())).toBe('remedy_query')
@@ -116,27 +143,16 @@ describe('books and text helpers', () => {
       deductions: ['Point A'],
       followUps: [],
     })
-  })
 
-  it('preserves streamed markdown sections in the final answer', async () => {
-    const streamedMarkdown =
-      'Bryonia is worse from motion.\n\n## Cross-Book Deductions\n- Allen and Boericke agree.\n\n## Follow-Up Questions\n- Thirsty?'
-    const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [{ query_type: 'single_symptom', grounding_questions: [{ question: 'q' }] }],
-      text: [streamedMarkdown],
-    })
-    const mem = new ScriptedModel('gemma-3-1b-it', { text: ["I don't know."] })
-    const tokens: string[] = []
+    expect(
+      extractFollowUpQuestions('Summary prose.\n\n1. Is the pain better from warmth?\n2. Does it worsen after midnight?'),
+    ).toEqual(['Is the pain better from warmth?', 'Does it worsen after midnight?'])
 
-    const result = await new MemoExecutiveEngine(em, mem).answer('motion', createSessionState(), {
-      mode: 'fast',
-      onToken: (chunk) => tokens.push(chunk),
-    })
-
-    expect(tokens.join('')).toBe(streamedMarkdown)
-    expect(result.answer).toBe(streamedMarkdown)
-    expect(result.crossBookDeductions).toEqual(['Allen and Boericke agree.'])
-    expect(result.followUpQuestions).toEqual(['Thirsty?'])
+    expect(
+      extractLeadingRemedies(
+        'Broad list: Aconitum napellus, Belladonna, Calcarea carbonica, Chamomilla.\n\n### Leading Remedy: Pulsatilla\n\n**Bryonia** is secondary.',
+      ).slice(0, 2),
+    ).toEqual(['Pulsatilla nigricans', 'Bryonia alba'])
   })
 
   it('computes dead ends, IDK streaks, and top candidates', () => {
@@ -181,35 +197,46 @@ describe('books and text helpers', () => {
     })
   })
 
-  it('includes compacted summary in stage 1 grounding prompt', () => {
-    const state = createSessionState([{ role: 'user', content: 'Follow-up?' }], 'Earlier case about Arsenicum.')
-    const prompt = buildStage1GroundingPrompt('worse after midnight', state)
-    expect(prompt).toContain('EARLIER SUMMARY: Earlier case about Arsenicum.')
-    expect(prompt).toContain('USER: Follow-up?')
+  it('builds a clean system prompt with compacted summary and no clinical/practitioner phrasing', () => {
+    const prompt = buildExecutiveSystemPrompt('Earlier case about Arsenicum.', { mode: 'fast' })
+    expect(prompt).toContain('<summary>Earlier case about Arsenicum.</summary>')
+    expect(prompt).toContain('ask_memory')
+    expect(prompt).toContain('blank line after every heading')
+    expect(prompt).toContain('NEVER emit horizontal rules')
+    expect(prompt).toContain('historical homoeopathic materia medica and repertory reference assistant')
+    expect(prompt).not.toMatch(/\bpractitioner\b/i)
+    expect(prompt).not.toMatch(/\bclinical(?:ly)?\b/i)
   })
 })
 
 describe('MemoExecutiveEngine', () => {
-  it('runs fast unified refinement mode, caches MEM questions, and streams synthesis', async () => {
+  it('runs the native ask_memory tool loop, caches MEM questions, and streams synthesis', async () => {
     const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
+      turns: [
         {
-          query_type: 'remedy_query',
-          explicit_remedies: ['Arsenicum album'],
-          atomic_clues: ['restlessness', 'midnight aggravation'],
-          grounding_questions: [{ question: "What does Allen's Keynotes say about Arsenicum album?" }],
+          content: '',
+          toolCalls: [askMemoryCall(["What does Allen's Keynotes say about Arsenicum album?"], 'call_1')],
+          finishReason: 'tool_calls',
         },
         {
-          new_facts: [{ entity: 'Arsenicum album', book: "Allen's Keynotes", fact: 'Midnight aggravation' }],
-          candidate_entities: [{ name: 'Arsenicum album', rank: 1 }],
-          decision: 'continue',
-          sub_questions: [
-            { question: "What does Allen's Keynotes say about Arsenicum album?" },
-            { question: "What does Kent's Repertory record for midnight restlessness?" },
+          content: '',
+          toolCalls: [
+            askMemoryCall(
+              [
+                "What does Allen's Keynotes say about Arsenicum album?",
+                "What does Kent's Repertory record for midnight restlessness?",
+              ],
+              'call_2',
+            ),
           ],
+          finishReason: 'tool_calls',
+        },
+        {
+          content: "Allen's Keynotes and Kent's Repertory both highlight midnight restlessness for **Arsenicum album**.",
+          toolCalls: [],
+          finishReason: 'stop',
         },
       ],
-      text: ["Allen's Keynotes and Kent's Repertory both highlight midnight restlessness for Arsenicum album."],
     })
     const mem = new ScriptedModel('gemma-3-1b-it', {
       text: [
@@ -232,7 +259,11 @@ describe('MemoExecutiveEngine', () => {
     )
 
     expect(warmed).toBe(1)
-    expect(mem.calls).toHaveLength(2) // duplicate grounding question served from cache
+    expect(mem.calls).toHaveLength(2) // duplicate question served from memCache
+    expect(em.calls[0]?.options?.tools).toEqual([ASK_MEMORY_TOOL])
+    expect(em.calls[0]?.options?.toolChoice).toEqual({ type: 'function', function: { name: 'ask_memory' } })
+    expect(em.calls[1]?.options?.toolChoice).toBe('auto')
+    expect(em.calls[2]?.options?.tools).toBeUndefined()
     expect(progress).toEqual([
       'Grounding query…',
       'Consulting classical books…',
@@ -245,20 +276,48 @@ describe('MemoExecutiveEngine', () => {
       "Allen's Keynotes and Characteristics",
       "Kent's Repertory of the Homoeopathic Materia Medica",
     ])
+    expect(result.candidateRemedies[0]).toBe('Arsenicum album')
     expect(result.trace.rounds).toHaveLength(2)
   })
 
-  it('skips refinement in fast mode when grounding returns only IDKs', async () => {
+  it('finishes in 2 EM calls when Turn 2 answers directly and preserves streamed markdown sections', async () => {
+    const streamedMarkdown =
+      "Bryonia is worse from motion in Allen's Keynotes and Boericke's Materia Medica.\n\n## Cross-Book Deductions\n- Allen and Boericke agree.\n\n## Follow-Up Questions\n- Is there great thirst for cold water?"
     const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
-        {
-          query_type: 'single_symptom',
-          explicit_remedies: [],
-          atomic_clues: ['troponin cutoff'],
-          grounding_questions: [{ question: 'What is the modern troponin cutoff?' }],
-        },
+      turns: [
+        { content: '', toolCalls: [askMemoryCall(['Which remedies worsen from motion?'])], finishReason: 'tool_calls' },
+        { content: streamedMarkdown, toolCalls: [], finishReason: 'stop' },
       ],
-      text: ['The historical books do not record modern laboratory cutoffs.'],
+    })
+    const mem = new ScriptedModel('gemma-3-1b-it', { text: ['Allen and Boericke both emphasize Bryonia alba worse from motion.'] })
+    const progress: string[] = []
+    const tokens: string[] = []
+
+    const result = await new MemoExecutiveEngine(em, mem).answer('motion', createSessionState(), {
+      mode: 'fast',
+      onProgress: (stage) => progress.push(stage),
+      onToken: (chunk) => tokens.push(chunk),
+    })
+
+    expect(em.calls).toHaveLength(2)
+    expect(tokens.join('')).toBe(streamedMarkdown)
+    expect(result.answer).toBe(streamedMarkdown)
+    expect(result.crossBookDeductions).toEqual(['Allen and Boericke agree.'])
+    expect(result.followUpQuestions).toEqual(['Is there great thirst for cold water?'])
+    expect(progress).toEqual([
+      'Grounding query…',
+      'Consulting classical books…',
+      'Refining differential & books…',
+      'Synthesizing answer…',
+    ])
+  })
+
+  it('disables further tool rounds in fast mode when Round 1 returns only IDKs', async () => {
+    const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
+      turns: [
+        { content: '', toolCalls: [askMemoryCall(["Does Kent's Repertory mention serum troponin-I?"])], finishReason: 'tool_calls' },
+        { content: 'The historical books do not record modern laboratory cutoffs.', toolCalls: [], finishReason: 'stop' },
+      ],
     })
     const mem = new ScriptedModel('gemma-3-1b-it', { text: ["I don't know."] })
 
@@ -267,81 +326,65 @@ describe('MemoExecutiveEngine', () => {
       onToken: () => {},
     })
 
-    expect(em.calls).toHaveLength(2) // Stage 1 + final synthesis only
+    expect(em.calls).toHaveLength(2)
+    expect(em.calls[1]?.options?.tools).toBeUndefined()
     expect(result.trace.rounds).toHaveLength(1)
     expect(result.answer).toContain('do not record')
   })
 
-  it('runs deep multi-round entity pinning and cross-book answer seeking', async () => {
+  it('allows up to 4 tool rounds in deep mode and falls back to grounding if Turn 1 ignores tool_choice', async () => {
     const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
-        {
-          query_type: 'case_history',
-          explicit_remedies: [],
-          atomic_clues: ['irritable', 'chilly'],
-          grounding_questions: [{ question: 'Which remedies are irritable and chilly?' }],
-        },
-        {
-          new_facts: [{ entity: 'Nux vomica', book: "Allen's Keynotes", fact: 'Irritable and chilly' }],
-          candidate_entities: [{ name: 'Nux vomica', rank: 1 }],
-          entity_confirmed: false,
-          decision: 'continue',
-          sub_questions: [{ question: 'Does Nux vomica wake at 3 a.m.?', targets_candidate: 'Nux vomica' }],
-        },
-        {
-          new_facts: [],
-          candidate_entities: [{ name: 'Nux vomica', rank: 1 }],
-          entity_confirmed: true,
-          decision: 'exhaust',
-          sub_questions: [],
-        },
-        {
-          new_facts: [],
-          entity_pivot: null,
-          decision: 'continue',
-          sub_questions: [{ question: "What does Boericke's Materia Medica note for Nux vomica?" }],
-        },
-        {
-          new_facts: [{ entity: 'Nux vomica', book: "Boericke's Materia Medica", fact: 'Oversensitive' }],
-          entity_pivot: null,
-          decision: 'answer',
-          sub_questions: [],
-        },
+      turns: [
+        { content: '', toolCalls: [askMemoryCall(['Round 1 Q'])], finishReason: 'tool_calls' },
+        { content: '', toolCalls: [askMemoryCall(['Round 2 Q'], 'call_2')], finishReason: 'tool_calls' },
+        { content: '', toolCalls: [askMemoryCall(['Round 3 Q'], 'call_3')], finishReason: 'tool_calls' },
+        { content: "Allen's Keynotes and Boericke's Materia Medica point to **Nux vomica**.", toolCalls: [], finishReason: 'stop' },
       ],
-      text: ["Allen's Keynotes and Boericke's Materia Medica point to Nux vomica."],
     })
     const mem = new ScriptedModel('gemma-3-1b-it', {
-      text: ['Nux vomica is irritable and chilly.', 'Yes, wakes around 3 a.m.', 'Boericke notes oversensitivity.'],
+      text: ['Nux vomica is irritable.', 'Wakes at 3 a.m.', 'Boericke confirms oversensitivity.'],
     })
     const progress: string[] = []
 
-    const result = await new MemoExecutiveEngine(em, mem).answer('Irritable, chilly patient', createSessionState(), {
+    const deepResult = await new MemoExecutiveEngine(em, mem).answer('Irritable chilly patient', createSessionState(), {
       mode: 'deep',
       onProgress: (stage) => progress.push(stage),
       onToken: () => {},
     })
 
-    expect(progress).toEqual([
-      'Grounding query…',
-      'Consulting classical books…',
-      'Narrowing differential…',
-      'Narrowing differential (round 2)…',
-      'Cross-checking books…',
-      'Cross-checking books (round 2)…',
-      'Synthesizing answer…',
-    ])
-    expect(result.trace.rounds.map((round) => round.phase)).toEqual(['grounding', 'entity_pinning', 'answer_seeking'])
-    expect(result.candidateRemedies).toEqual(['Nux vomica'])
+    expect(deepResult.trace.rounds).toHaveLength(3)
+    expect(deepResult.candidateRemedies[0]).toBe('Nux vomica')
+    expect(progress).toContain('Cross-checking books (round 3)…')
+
+    // Fallback when Turn 1 returns text instead of calling ask_memory:
+    const ungroundedEm = new ScriptedModel('google/gemma-4-26b-a4b-it', {
+      turns: [
+        { content: 'Ungrounded guess that must be discarded.', toolCalls: [], finishReason: 'stop' },
+        { content: "Grounded in Allen's Keynotes: **Bryonia** worsens from motion.", toolCalls: [], finishReason: 'stop' },
+      ],
+    })
+    const fallbackMem = new ScriptedModel('gemma-3-1b-it', { text: ["Allen's Keynotes: Bryonia is worse from motion."] })
+    const streamed: string[] = []
+
+    const fallbackRes = await new MemoExecutiveEngine(ungroundedEm, fallbackMem).answer('worse from motion', createSessionState(), {
+      mode: 'fast',
+      onToken: (chunk) => streamed.push(chunk),
+    })
+
+    expect(fallbackMem.calls).toHaveLength(1)
+    expect(fallbackRes.answer).toContain('Bryonia')
+    expect(streamed.join('')).toBe(fallbackRes.answer)
   })
 
   it('aborts promptly while waiting for warmup and skips repeat warmup inside TTL', async () => {
     let warmCalls = 0
     const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
-        { query_type: 'single_symptom', grounding_questions: [{ question: 'q1' }] },
-        { query_type: 'single_symptom', grounding_questions: [{ question: 'q2' }] },
+      turns: [
+        { content: '', toolCalls: [askMemoryCall(['q1'])], finishReason: 'tool_calls' },
+        { content: 'First.', toolCalls: [], finishReason: 'stop' },
+        { content: '', toolCalls: [askMemoryCall(['q2'])], finishReason: 'tool_calls' },
+        { content: 'Second.', toolCalls: [], finishReason: 'stop' },
       ],
-      text: ['First.', 'Second.'],
     })
     const mem = new ScriptedModel('gemma-3-1b-it', { text: ["I don't know.", "I don't know."] })
     const engine = new MemoExecutiveEngine(em, mem, {
@@ -359,7 +402,7 @@ describe('MemoExecutiveEngine', () => {
     const controller = new AbortController()
     const slowEngine = new MemoExecutiveEngine(
       new ScriptedModel('google/gemma-4-26b-a4b-it', {
-        json: [{ query_type: 'single_symptom', grounding_questions: [{ question: 'q' }] }],
+        turns: [{ content: '', toolCalls: [askMemoryCall(['q'])], finishReason: 'tool_calls' }],
       }),
       new ScriptedModel('gemma-3-1b-it', { text: [] }),
       {
@@ -374,54 +417,19 @@ describe('MemoExecutiveEngine', () => {
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 
-  it('ignores null fields, string "false" confirmation, and empty fact/candidate overwrites', async () => {
+  it('caps MEM batch fan-out to 6, skips caching blank MEM replies, handles unknown tools, and rejects empty answers', async () => {
+    const manyQs = Array.from({ length: 20 }, (_, i) => `Q${i}?`)
     const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
+      turns: [
         {
-          query_type: null,
-          explicit_remedies: [null, ''],
-          atomic_clues: [null, 'thirst'],
-          grounding_questions: [{ question: null }, { question: 'Valid Q?' }],
+          content: '',
+          toolCalls: [
+            { id: 'call_bad', type: 'function', function: { name: 'other_tool', arguments: '{}' } },
+            askMemoryCall(manyQs, 'call_ok'),
+          ],
+          finishReason: 'tool_calls',
         },
-        {
-          known_facts: [{ entity: 'Bryonia alba', book: 'Allen', fact: 'Dry cough' }],
-          candidate_entities: [{ name: 'Bryonia alba', rank: 1 }],
-          entity_confirmed: 'false',
-          decision: 'continue',
-          sub_questions: [{ question: 'Follow Q?' }],
-        },
-        {
-          known_facts: [],
-          candidate_entities: [],
-          entity_confirmed: 'false',
-          decision: 'exhaust',
-          sub_questions: [],
-        },
-        { decision: 'answer', new_facts: [{ entity: null, book: null, fact: 'Extra fact' }] },
-        { answer: 'Grounded answer.', cross_book_deductions: [null], follow_up_questions: [null] },
-      ],
-    })
-    const mem = new ScriptedModel('gemma-3-1b-it', { text: ['Fact 1.', 'Fact 2.'] })
-
-    const result = await new MemoExecutiveEngine(em, mem).answer('dry cough', createSessionState(), { mode: 'deep' })
-
-    expect(result.answer).toBe('Grounded answer.')
-    expect(result.candidateRemedies).toEqual(['Bryonia alba'])
-    expect(result.trace.knownFacts).toEqual([
-      { entity: 'Bryonia alba', book: 'Allen', fact: 'Dry cough' },
-      { entity: '', book: '', fact: 'Extra fact' },
-    ])
-    expect(result.trace.accumulatedClues).toEqual(['thirst'])
-    expect(result.trace.rounds.map((r) => r.phase)).toEqual(['grounding', 'entity_pinning'])
-    expect(mem.calls).toHaveLength(2)
-  })
-
-  it('caps MEM batch fan-out, skips caching empty MEM replies, and rejects empty synthesis answers', async () => {
-    const manyQs = Array.from({ length: 20 }, (_, i) => ({ question: `Q${i}?` }))
-    const em = new ScriptedModel('google/gemma-4-26b-a4b-it', {
-      json: [
-        { query_type: 'single_symptom', grounding_questions: manyQs },
-        { answer: '   ' },
+        { content: '   ', toolCalls: [], finishReason: 'stop' },
       ],
     })
     const mem = new ScriptedModel('gemma-3-1b-it', { text: Array(6).fill('   ') })
@@ -430,6 +438,9 @@ describe('MemoExecutiveEngine', () => {
     await expect(new MemoExecutiveEngine(em, mem).answer('cough', state, { mode: 'fast' })).rejects.toThrow(/empty response/)
     expect(mem.calls).toHaveLength(6)
     expect(state.memCache.size).toBe(0)
+    // Verify both tool_call_ids received matching role: "tool" replies.
+    const toolReplies = em.calls[1]?.messages.filter((m) => m.role === 'tool') ?? []
+    expect(toolReplies.map((m) => m.tool_call_id)).toEqual(['call_bad', 'call_ok'])
   })
 
   it('preserves summary when compactionPrompt drops older turns to fit maxChars', () => {
@@ -447,40 +458,6 @@ describe('MemoExecutiveEngine', () => {
     expect(prompt).toContain('<summary>KEEP_SUMMARY</summary>')
     expect(prompt).toContain('LATEST_Q')
     expect(prompt).not.toContain('AAAA')
-  })
-
-  it('omits round banners and instructs clean prose in final synthesis prompts', () => {
-    const prompt = buildFinalSynthesisMarkdownPrompt(
-      'Headache worse from motion',
-      'single_symptom',
-      createSessionState(),
-      ['Bryonia'],
-      [
-        {
-          round: 0,
-          phase: 'grounding',
-          sub_questions_raw: [{ question: 'Headache worse from motion?' }],
-          mem_responses: [{ question: 'Headache worse from motion?', answer: 'Bryonia is aggravated by motion.' }],
-        },
-        {
-          round: 1,
-          phase: 'refinement',
-          sub_questions_raw: [{ question: 'Thirst of Bryonia?' }],
-          mem_responses: [{ question: 'Thirst of Bryonia?', answer: 'Great thirst.' }],
-        },
-      ],
-    )
-    expect(prompt).not.toContain('--- Round 0')
-    expect(prompt).not.toContain('--- Round 1')
-    expect(prompt).not.toContain('Retrieved Reference Notes')
-    expect(prompt).toContain('Classical Book Findings:')
-    expect(prompt).toContain('blank line after every heading')
-    expect(prompt).toContain('Q: Headache worse from motion?')
-    expect(prompt).toContain('A: Bryonia is aggravated by motion.')
-    expect(prompt).toContain('NEVER emit horizontal rules')
-    expect(prompt).toContain('historical homoeopathic materia medica and repertory reference assistant')
-    expect(prompt).not.toMatch(/\bpractitioner\b/i)
-    expect(prompt).not.toMatch(/\bclinical(?:ly)?\b/i)
   })
 
   it('coalesces concurrent warm() calls and keeps warmup alive if one caller aborts', async () => {
