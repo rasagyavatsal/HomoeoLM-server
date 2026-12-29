@@ -487,4 +487,27 @@ describe('MemoExecutiveEngine', () => {
     expect(await engine.warm()).toBe(true)
     expect(calls).toBe(1)
   })
+
+  it('extracts remedies in text appearance order including common short names and abbreviations', () => {
+    expect(
+      extractRemediesFromText('Sulphur, Pulsatilla, Sepia, Thuja, Apis, Lycopodium, Phosphorus, Nux vomica, Bryonia alba.'),
+    ).toEqual([
+      'Sulphur',
+      'Pulsatilla nigricans',
+      'Sepia officinalis',
+      'Thuja occidentalis',
+      'Apis mellifica',
+      'Lycopodium clavatum',
+      'Phosphorus',
+      'Nux vomica',
+      'Bryonia alba',
+    ])
+    expect(extractRemediesFromText('Compare Am-m., Nat-m., and Calc-c. with Rhus-t.')).toEqual([
+      'Ammonium muriaticum',
+      'Natrum muriaticum',
+      'Calcarea carbonica',
+      'Rhus toxicodendron',
+    ])
+    expect(classifyQuery('Tell me about Sepia and Thuja', createSessionState())).toBe('remedy_query')
+  })
 })

@@ -233,19 +233,32 @@ const REMEDY_ALIASES: readonly (readonly [string, string])[] = [
   ['ignatia', 'Ignatia amara'],
   ['arnica', 'Arnica montana'],
   ['aconite', 'Aconitum napellus'],
+  ['sepia', 'Sepia officinalis'],
+  ['thuja', 'Thuja occidentalis'],
+  ['apis', 'Apis mellifica'],
+  ['china', 'Cinchona officinalis'],
   ['calc carb', 'Calcarea carbonica'],
+  ['calc c', 'Calcarea carbonica'],
   ['calc phos', 'Calcarea phosphorica'],
+  ['calc p', 'Calcarea phosphorica'],
   ['calc fluor', 'Calcarea fluorica'],
   ['calc sulph', 'Calcarea sulphurica'],
   ['ars alb', 'Arsenicum album'],
   ['ars iod', 'Arsenicum iodatum'],
   ['rhus tox', 'Rhus toxicodendron'],
+  ['rhus t', 'Rhus toxicodendron'],
+  ['am m', 'Ammonium muriaticum'],
+  ['am c', 'Ammonium carbonicum'],
   ['nat mur', 'Natrum muriaticum'],
+  ['nat m', 'Natrum muriaticum'],
   ['nat sulph', 'Natrum sulphuricum'],
+  ['nat s', 'Natrum sulphuricum'],
   ['nat phos', 'Natrum phosphoricum'],
   ['nat carb', 'Natrum carbonicum'],
   ['kali bich', 'Kali bichromicum'],
+  ['kali bi', 'Kali bichromicum'],
   ['kali carb', 'Kali carbonicum'],
+  ['kali c', 'Kali carbonicum'],
   ['kali phos', 'Kali phosphoricum'],
   ['mag phos', 'Magnesia phosphorica'],
   ['mag carb', 'Magnesia carbonica'],
@@ -255,8 +268,11 @@ const REMEDY_ALIASES: readonly (readonly [string, string])[] = [
   ['arg nit', 'Argentum nitricum'],
   ['merc sol', 'Mercurius solubilis'],
   ['merc cor', 'Mercurius corrosivus'],
+  ['merc c', 'Mercurius corrosivus'],
   ['carbo veg', 'Carbo vegetabilis'],
   ['nux vom', 'Nux vomica'],
+  ['nux v', 'Nux vomica'],
+  ['verat alb', 'Veratrum album'],
   ['phos acid', 'Phosphoricum acidum'],
   ['phos ac', 'Phosphoricum acidum'],
   ['nit acid', 'Nitricum acidum'],
@@ -289,17 +305,18 @@ export function detectBooksCited(text: string): string[] {
   return BOOK_PATTERNS.filter(([, pattern]) => pattern.test(normalized)).map(([title]) => title)
 }
 
-/** Return deduplicated canonical remedies mentioned by full name in `text`. */
+/** Return deduplicated canonical remedies mentioned in `text`, ordered by first appearance. */
 export function extractRemediesFromText(text: string): string[] {
   if (!text) return []
   const normalized = normalizeForMatch(text)
-  const found: string[] = []
-  const seen = new Set<string>()
+  const earliest = new Map<string, number>()
   for (const [canonical, pattern] of CANONICAL_PATTERNS) {
-    if (pattern.test(normalized) && !seen.has(canonical)) {
-      seen.add(canonical)
-      found.push(canonical)
+    const match = pattern.exec(normalized)
+    if (!match) continue
+    const prev = earliest.get(canonical)
+    if (prev === undefined || match.index < prev) {
+      earliest.set(canonical, match.index)
     }
   }
-  return found
+  return [...earliest.entries()].sort((a, b) => a[1] - b[1]).map(([canonical]) => canonical)
 }
