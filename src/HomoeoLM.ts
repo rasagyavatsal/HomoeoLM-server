@@ -7,6 +7,7 @@ import { isRecord } from './http.ts'
 import type { ChatMessage, ModelClient, ToolCall, ToolDefinition } from './llm.ts'
 
 export const DEFAULT_EXECUTIVE_MODEL = 'google/gemma-4-26b-a4b-it'
+export const DEFAULT_SELF_HOSTED_EXECUTIVE_MODEL = 'google/gemma-4-12b-it'
 export const DEFAULT_MEMORY_MODEL = 'gemma-3-1b-it'
 export const DEFAULT_MEM_MAX_TOKENS = 200
 export const DEFAULT_EM_MAX_TOKENS = 8_192
@@ -228,6 +229,18 @@ export function buildOpenRouterExtraBody(emModel: string, { budget = false } = {
         }
   }
   return extraBody
+}
+
+export function defaultExecutiveModelForUrl(emUrl?: string): string {
+  const trimmed = emUrl?.trim()
+  if (!trimmed) return DEFAULT_EXECUTIVE_MODEL
+  try {
+    const parsed = new URL(trimmed)
+    if (!parsed.hostname || parsed.hostname === 'openrouter.ai') return DEFAULT_EXECUTIVE_MODEL
+    return DEFAULT_SELF_HOSTED_EXECUTIVE_MODEL
+  } catch {
+    return DEFAULT_EXECUTIVE_MODEL
+  }
 }
 
 export function buildSelfHostedExtraBody(emModel: string): Record<string, unknown> {

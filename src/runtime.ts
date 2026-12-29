@@ -10,11 +10,11 @@ import { PRO_PRICE_LABEL } from './contracts.ts'
 import { ConfigurationError } from './errors.ts'
 import {
   DEFAULT_EM_MAX_TOKENS,
-  DEFAULT_EXECUTIVE_MODEL,
   DEFAULT_MEMORY_MODEL,
   MemoExecutiveEngine,
   buildOpenRouterExtraBody,
   buildSelfHostedExtraBody,
+  defaultExecutiveModelForUrl,
 } from './HomoeoLM.ts'
 import { DEFAULT_OPENROUTER_BASE_URL, OpenAIChatClient, pingHealth } from './llm.ts'
 import { ChatService } from './service.ts'
@@ -88,11 +88,16 @@ export function loadSettings(
   if (parsedReturnUrl.protocol !== 'http:' && parsedReturnUrl.protocol !== 'https:') {
     throw new ConfigurationError('BILLING_RETURN_URL must be an http or https URL')
   }
+  const executiveUrl = value('MEMO_EM_URL') ?? value('HOMOEOLM_1_EM_URL') ?? value('HOMEOLM_1_EM_URL')
   return {
     openrouterApiKey: value('OPENROUTER_API_KEY'),
-    executiveUrl: value('MEMO_EM_URL') ?? value('HOMOEOLM_1_EM_URL') ?? value('HOMEOLM_1_EM_URL'),
+    executiveUrl,
     executiveApiKey: value('MEMO_EM_API_KEY') ?? value('HOMOEOLM_1_EM_API_KEY') ?? value('HOMEOLM_1_EM_API_KEY'),
-    executiveModel: value('MEMO_EM_MODEL') ?? value('HOMOEOLM_1_EM_MODEL') ?? value('HOMEOLM_1_EM_MODEL') ?? DEFAULT_EXECUTIVE_MODEL,
+    executiveModel:
+      value('MEMO_EM_MODEL') ??
+      value('HOMOEOLM_1_EM_MODEL') ??
+      value('HOMEOLM_1_EM_MODEL') ??
+      defaultExecutiveModelForUrl(executiveUrl),
     memoryUrl: value('MEMO_MEMORY_URL') ?? value('HOMOEOLM_1_MEMORY_URL') ?? value('HOMEOLM_1_MEMORY_URL'),
     memoryApiKey: value('MEMO_MEMORY_API_KEY') ?? value('HOMOEOLM_1_MEMORY_API_KEY') ?? value('HOMEOLM_1_MEMORY_API_KEY'),
     memoryModel: value('MEMO_MEMORY_MODEL') ?? value('HOMOEOLM_1_MEMORY_MODEL') ?? value('HOMEOLM_1_MEMORY_MODEL') ?? DEFAULT_MEMORY_MODEL,

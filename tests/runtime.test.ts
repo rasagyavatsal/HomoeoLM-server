@@ -203,8 +203,12 @@ describe('settings', () => {
     const res = await service.chat({ message: 'Bryonia', history: [], mode: 'fast' })
     expect(res.answer).toContain('Bryonia')
     expect(seenAuth).toEqual(['Bearer shared-modal-key', 'Bearer shared-modal-key', 'Bearer shared-modal-key'])
-    // Executive calls send vLLM chat_template_kwargs instead of OpenRouter reasoning/provider fields.
-    expect(seenBodies[0]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } })
+    // Executive calls default to the self-hosted Gemma 4 12B model and send vLLM chat_template_kwargs
+    // instead of OpenRouter reasoning/provider fields.
+    expect(seenBodies[0]).toMatchObject({
+      model: 'google/gemma-4-12b-it',
+      chat_template_kwargs: { enable_thinking: false },
+    })
     expect(seenBodies[0]).not.toHaveProperty('provider')
     expect(seenBodies[0]).not.toHaveProperty('reasoning')
   })
