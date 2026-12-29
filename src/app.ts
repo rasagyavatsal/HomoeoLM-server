@@ -544,7 +544,11 @@ export function createApp(
         let writes = Promise.resolve()
         const send = (event: string, data: unknown) => {
           if (signal.aborted) return
-          writes = writes.then(() => stream.writeSSE({ event, data: JSON.stringify(data) }))
+          writes = writes
+            .then(async () => {
+              if (!signal.aborted) await stream.writeSSE({ event, data: JSON.stringify(data) })
+            })
+            .catch(() => {})
         }
         // Keep proxies and client sockets alive across scale-to-zero GPU wakeups or deep retrieval.
         const keepalive = setInterval(() => {
@@ -610,6 +614,9 @@ export function createApp(
     const request = await readBody(c, CompactRequestSchema)
     if (request instanceof Response) return request
 
+    const clientSignal = c.req.raw.signal
+    if (clientSignal.aborted) return c.body(null, 499 as ContentfulStatusCode)
+
     let service: ChatHandler
     try {
       service = await dependencies.getService()
@@ -643,15 +650,27 @@ export function createApp(
       reservation = reserved.reservation
     }
 
+    const releaseCompactQuota = async () => {
+      if (!billing || !billedUserId || !reservation) return
+      const current = reservation
+      reservation = undefined
+      await billing.store.release(billedUserId, current).catch((releaseError: unknown) => {
+        console.error('Failed to release quota reservation', releaseError)
+      })
+    }
+
+    if (clientSignal.aborted) {
+      await releaseCompactQuota()
+      return c.body(null, 499 as ContentfulStatusCode)
+    }
+
     try {
-      return c.json(await service.compact(request, { signal: c.req.raw.signal }))
+      const result = await service.compact(request, { signal: clientSignal })
+      clientSignal.throwIfAborted()
+      return c.json(result)
     } catch (error) {
-      if (billing && billedUserId && reservation) {
-        await billing.store.release(billedUserId, reservation).catch((releaseError: unknown) => {
-          console.error('Failed to release quota reservation', releaseError)
-        })
-      }
-      if (c.req.raw.signal.aborted || isAbort(error)) return c.body(null, 499 as ContentfulStatusCode)
+      await releaseCompactQuota()
+      if (clientSignal.aborted || isAbort(error)) return c.body(null, 499 as ContentfulStatusCode)
       const { detail, status } = chatFailure(error)
       return c.json({ detail }, status)
     }

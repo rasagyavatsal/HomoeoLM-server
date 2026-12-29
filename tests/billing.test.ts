@@ -686,4 +686,51 @@ describe('billing API and quota enforcement', () => {
     )
     expect(afterFailure.usage.fastUsed).toBe(0)
   })
+
+  it('refunds quota when a /api/chat/compact request aborts while reserving or completing', async () => {
+    const store = new MemoryBillingStore()
+    const accounts = fakeAccounts()
+    const billing: BillingService = {
+      config,
+      store,
+      dodo: {
+        createCheckout: vi.fn(),
+        createPortal: vi.fn(),
+        verifyWebhook: vi.fn(),
+      },
+    }
+    const ac = new AbortController()
+    const service: ChatHandler = {
+      async chat(): Promise<ChatResponse> {
+        throw new Error('unused')
+      },
+      async compact({ history }) {
+        // Simulate client disconnecting right as compaction resolves.
+        ac.abort()
+        return { summary: 'Summary', history: history.slice(-2) }
+      },
+    }
+    const app = createApp(
+      { getService: async () => service, getAccounts: () => accounts, getBilling: () => billing },
+      { rateLimiter: null, totalRateLimiter: null },
+    )
+    const compactBody = {
+      history: [
+        { role: 'user', content: 'Q1' },
+        { role: 'assistant', content: 'A1' },
+        { role: 'user', content: 'Q2' },
+        { role: 'assistant', content: 'A2' },
+      ],
+    }
+
+    const res = await app.request('/api/chat/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice' },
+      body: JSON.stringify(compactBody),
+      signal: ac.signal,
+    })
+    expect(res.status).toBe(499)
+    const status = await read(await app.request('/api/billing/status', { headers: { Authorization: 'Bearer token-alice' } }))
+    expect(status.usage.fastUsed).toBe(0)
+  })
 })
