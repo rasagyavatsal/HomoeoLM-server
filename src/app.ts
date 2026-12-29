@@ -476,6 +476,8 @@ export function createApp(
   app.post('/api/chat', async (c) => {
     const request = await readBody(c, ChatRequestSchema)
     if (request instanceof Response) return request
+    const clientSignal = c.req.raw.signal
+    if (clientSignal.aborted) return c.body(null, 499 as ContentfulStatusCode)
 
     let service: ChatHandler
     try {
@@ -518,6 +520,12 @@ export function createApp(
       })
     }
 
+    // A client may leave while the quota transaction is still in flight.
+    if (clientSignal.aborted) {
+      await releaseQuota()
+      return c.body(null, 499 as ContentfulStatusCode)
+    }
+
     const complete = ({ compacted, ...response }: ChatResponse): WebChatResponse => {
       const { history, summary } = compacted ?? request
       return {
@@ -531,15 +539,17 @@ export function createApp(
     if (c.req.header('Accept')?.includes('text/event-stream')) {
       return streamSSE(c, async (stream) => {
         const controller = new AbortController()
+        const signal = AbortSignal.any([clientSignal, controller.signal])
         let writes = Promise.resolve()
         const send = (event: string, data: unknown) => {
+          if (signal.aborted) return
           writes = writes.then(() => stream.writeSSE({ event, data: JSON.stringify(data) }))
         }
         // Keep proxies and client sockets alive across scale-to-zero GPU wakeups or deep retrieval.
         const keepalive = setInterval(() => {
-          if (controller.signal.aborted) return
+          if (signal.aborted) return
           writes = writes.then(async () => {
-            if (!controller.signal.aborted) await stream.write(': keepalive\n\n')
+            if (!signal.aborted) await stream.write(': keepalive\n\n')
           }).catch(() => {})
         }, 15_000)
         keepalive.unref?.()
@@ -553,19 +563,21 @@ export function createApp(
             onProgress: (stage) => send('progress', { stage }),
             onSources: (sources) => send('sources', sources),
             onText: (text) => {
-              if (text) receivedText = true
+              if (signal.aborted) return
+              if (text.trim()) receivedText = true
               send('text', { text })
             },
-            signal: controller.signal,
+            signal,
           })
           // Refund only when aborted before any answer text arrived (prevents Stop-to-bypass quota).
-          if (controller.signal.aborted) {
+          if (signal.aborted) {
             if (!receivedText) await releaseQuota()
           } else {
             send('done', complete(response))
           }
         } catch (error) {
-          const aborted = controller.signal.aborted || isAbort(error)
+          // A provider can itself raise AbortError while the reader is still connected.
+          const aborted = signal.aborted
           // Refund provider failures or pre-text aborts; keep quota if aborted after text streamed.
           if (!aborted || !receivedText) await releaseQuota()
           if (!aborted) {
@@ -580,10 +592,12 @@ export function createApp(
     }
 
     try {
-      return c.json(complete(await service.chat(request, { signal: c.req.raw.signal })))
+      const response = await service.chat(request, { signal: clientSignal })
+      clientSignal.throwIfAborted()
+      return c.json(complete(response))
     } catch (error) {
       await releaseQuota()
-      if (c.req.raw.signal.aborted || isAbort(error)) return c.body(null, 499 as ContentfulStatusCode)
+      if (clientSignal.aborted) return c.body(null, 499 as ContentfulStatusCode)
       const { detail, status } = chatFailure(error)
       return c.json({ detail }, status)
     }
@@ -680,7 +694,7 @@ function chatFailure(error: unknown): { detail: string; status: ContentfulStatus
 function failureKind(error: unknown): FailureKind {
   if (error instanceof TokenExhaustionError) return 'token_exhaustion'
   if (isTimeout(error)) return 'timeout'
-  if (error instanceof ProviderError) return 'provider'
+  if (error instanceof ProviderError || isAbort(error)) return 'provider'
   return 'internal'
 }
 

@@ -178,7 +178,7 @@ function subEvent(
   } as unknown as UnwrapWebhookEvent
 }
 
-function setup(options: { chatFailure?: Error | null; emails?: Record<string, string> } = {}) {
+function setup(options: { chatFailure?: Error | null; emails?: Record<string, string>; chat?: ChatHandler['chat'] } = {}) {
   const accounts = fakeAccounts(undefined, undefined, options.emails)
   const store = new MemoryBillingStore()
   let nextEvent: UnwrapWebhookEvent | Error = subEvent('subscription.active')
@@ -192,10 +192,10 @@ function setup(options: { chatFailure?: Error | null; emails?: Record<string, st
   }
   const billing: BillingService = { config, store, dodo }
   const service: ChatHandler = {
-    async chat(): Promise<ChatResponse> {
+    chat: options.chat ?? (async (): Promise<ChatResponse> => {
       if (options.chatFailure) throw options.chatFailure
       return { answer: 'Answer', corpusVersion: 'HomoeoLM-1', model: 'test', sources: [] }
-    },
+    }),
     async compact({ history }) {
       if (options.chatFailure) throw options.chatFailure
       return { summary: 'Summary', history: history.slice(-2) }
@@ -488,6 +488,77 @@ describe('billing API and quota enforcement', () => {
     const p1 = periodFor(base, now)
     const p2 = periodFor({ ...base, subscriptionId: 'sub_new', currentPeriodStart: '2026-12-22T05:00:00.000Z' }, now)
     expect(p1.key).not.toBe(p2.key)
+  })
+
+  it('refunds an SSE disconnect during reservation without starting an answer', async () => {
+    const ac = new AbortController()
+    const chat = vi.fn<ChatHandler['chat']>().mockResolvedValue({ answer: 'Late', corpusVersion: '1', model: 'm', sources: [] })
+    const { app, store } = setup({ chat })
+    const reserve = store.reserve.bind(store)
+    vi.spyOn(store, 'reserve').mockImplementationOnce(async (...args) => {
+      const result = await reserve(...args)
+      ac.abort()
+      return result
+    })
+    const release = vi.spyOn(store, 'release')
+    const response = await app.request('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice', Accept: 'text/event-stream' },
+      body: JSON.stringify({ message: 'Question', mode: 'deep' }),
+      signal: ac.signal,
+    })
+    await response.text()
+    expect(chat).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect([...store.usage.values()][0]?.deepUsed).toBe(0)
+  })
+
+  it.each(['before text', 'after text', 'provider'] as const)('distinguishes SSE cancellation %s', async (when) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ac = new AbortController()
+    let upstreamCancelled = false
+    const { app, store } = setup({
+      async chat(_, options) {
+        if (when === 'before text') ac.abort()
+        options?.onText?.('Part')
+        if (when === 'after text') ac.abort()
+        upstreamCancelled = !!options?.signal?.aborted
+        if (when === 'provider' || upstreamCancelled) throw new DOMException('Interrupted', 'AbortError')
+        return { answer: 'Part', corpusVersion: '1', model: 'm', sources: [] }
+      },
+    })
+    const response = await app.request('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice', Accept: 'text/event-stream' },
+      body: JSON.stringify({ message: 'Question', mode: 'deep' }),
+      signal: ac.signal,
+    })
+    const events = await response.text()
+    expect(upstreamCancelled).toBe(when !== 'provider')
+    expect(events).not.toContain('event: done')
+    if (when === 'provider') expect(events).toContain('event: error')
+    if (when === 'before text') expect(events).not.toContain('event: text')
+    expect([...store.usage.values()][0]?.deepUsed).toBe(when === 'after text' ? 1 : 0)
+  })
+
+  it.each(['client', 'provider'])('refunds a JSON reply interrupted by the %s', async (source) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ac = new AbortController()
+    const { app, store } = setup({
+      async chat() {
+        if (source === 'provider') throw new DOMException('Interrupted', 'AbortError')
+        ac.abort()
+        return { answer: 'Too late', corpusVersion: '1', model: 'm', sources: [] }
+      },
+    })
+    const response = await app.request('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-alice' },
+      body: JSON.stringify({ message: 'Question' }),
+      signal: ac.signal,
+    })
+    expect(response.status).toBe(source === 'provider' ? 502 : 499)
+    expect([...store.usage.values()][0]?.fastUsed).toBe(0)
   })
 
   it('keeps reserved quota when an SSE client aborts after text arrives and refunds before text', async () => {
