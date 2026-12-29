@@ -150,18 +150,20 @@ export class FirestoreChatStore implements ChatStore {
 
   async get(userId: string, chatId: string): Promise<SavedConversation | null> {
     const chat = this.#chats(userId).doc(chatId)
-    const [stored, messages] = await Promise.all([
-      chat.get(),
-      chat.collection('messages').orderBy(FieldPath.documentId()).get(),
-    ])
-    if (!stored.exists) return null
-    const updatedAt = stored.get('updatedAt')
-    return {
-      messages: messages.docs.map((doc) => doc.data() as SavedMessage),
-      history: stored.get('history'),
-      summary: stored.get('summary'),
-      ...(typeof updatedAt === 'number' && { updatedAt }),
-    }
+    // Save replaces the header and message documents together. Read them under the
+    // same transaction so a concurrent follow-up cannot mix two different revisions.
+    return this.#db.runTransaction(async (transaction) => {
+      const stored = await transaction.get(chat)
+      if (!stored.exists) return null
+      const messages = await transaction.get(chat.collection('messages').orderBy(FieldPath.documentId()))
+      const updatedAt = stored.get('updatedAt')
+      return {
+        messages: messages.docs.map((doc) => doc.data() as SavedMessage),
+        history: stored.get('history'),
+        summary: stored.get('summary'),
+        ...(typeof updatedAt === 'number' && { updatedAt }),
+      }
+    })
   }
 
   async put(userId: string, chatId: string, { title, updatedAt, messages, history, summary }: SavedChat): Promise<number> {

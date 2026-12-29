@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { Firestore } from 'firebase-admin/firestore'
 
+import { FirestoreChatStore } from '../src/accounts.ts'
 import { createApp } from '../src/app.ts'
 import { type Feedback, FeedbackReasonSchema, MAX_SAVED_MESSAGES, type SavedChat } from '../src/contracts.ts'
 import { RateLimiter } from '../src/rate-limit.ts'
@@ -40,6 +42,26 @@ function chat(question: string, updatedAt = 1_000): SavedChat {
 }
 
 const read = (response: Response): Promise<any> => response.json()
+
+it('reads messages and context from the same Firestore revision during a save', async () => {
+  const earlier = chat('First snapshot', 1)
+  const later = chat('Replaced snapshot', 2)
+  const header = (value: SavedChat) => ({ exists: true, get: (key: keyof SavedChat) => value[key] })
+  const body = (value: SavedChat) => ({ docs: value.messages.map((message) => ({ data: () => message })) })
+  // Separate reads could straddle a commit. A transaction sees only the earlier version.
+  const messages = { get: async () => body(later) }
+  const record = { get: async () => header(earlier), collection: () => ({ orderBy: () => messages }) }
+  const db = {
+    collection: () => ({ doc: () => ({ collection: () => ({ doc: () => record }) }) }),
+    runTransaction: (read: (tx: unknown) => unknown) => read({
+      get: async (ref: unknown) => ref === record ? header(earlier) : body(earlier),
+    }),
+  }
+  const store = new FirestoreChatStore(db as unknown as Firestore)
+  expect(await store.get('alice', 'case')).toMatchObject({
+    messages: earlier.messages, history: earlier.history, updatedAt: earlier.updatedAt,
+  })
+})
 
 describe('client config', () => {
   it('offers the public Firebase settings when accounts are configured', async () => {
