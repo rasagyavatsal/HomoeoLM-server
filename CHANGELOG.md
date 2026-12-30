@@ -7,6 +7,32 @@
 * **corpus:** rename the source dataset to `dataset/corpus.json` and consolidate each release into
   one `corpus.sqlite` database with book-filtered retrieval.
 
+## [15.1.0](https://github.com/rasagyavatsal/HomoeoLM-server/compare/v15.0.0...v15.1.0) (2026-12-29)
+
+
+### Features
+
+* **aet:** run the real chat pipeline alongside scripted emulator tests ([3735320](https://github.com/rasagyavatsal/HomoeoLM-server/commit/373532056aa0b14c24c6f92d185c71f227c7ff56))
+* **chat:** default to deep pipeline and unify Free/Pro question quotas ([a843570](https://github.com/rasagyavatsal/HomoeoLM-server/commit/a843570644e44cb13aa0887512107fd5c4e992c2))
+* **executive:** switch to native ask_memory tool-calling loop ([f8d1936](https://github.com/rasagyavatsal/HomoeoLM-server/commit/f8d1936611856ce1c4279b4d883eca061e7f9c08))
+* **runtime:** default self-hosted executive model to google/gemma-4-12b-it ([02ce544](https://github.com/rasagyavatsal/HomoeoLM-server/commit/02ce5445684c72738df86888ffca65d762ac8ba6))
+* **runtime:** support self-hosted executive model via MEMO_EM_URL ([cd9e4e0](https://github.com/rasagyavatsal/HomoeoLM-server/commit/cd9e4e08ad237cd5316c8ab56ca959b385f196ba))
+
+
+### Bug Fixes
+
+* **api:** refund compact quota on abort and guard SSE write chain errors ([77fefb7](https://github.com/rasagyavatsal/HomoeoLM-server/commit/77fefb7c60487b3843937b16b22583cb40d4248c))
+* **billing:** release quota on early disconnects and provider aborts ([b9a99e6](https://github.com/rasagyavatsal/HomoeoLM-server/commit/b9a99e601a64612ed7d91023a28b14e2e5a7e235))
+* **books:** order extracted remedies by appearance and cover common short names ([40bc41f](https://github.com/rasagyavatsal/HomoeoLM-server/commit/40bc41f84c9d8f478a0cfd5239f5d7abe8a7cdb2))
+* **chat:** keep conversation context intact when a completion fails ([e72c273](https://github.com/rasagyavatsal/HomoeoLM-server/commit/e72c27334df6b4edf27bb0124812bee340ecbe30))
+* **chat:** reject incomplete or failed provider streams ([07f38b2](https://github.com/rasagyavatsal/HomoeoLM-server/commit/07f38b2777c2d0acc578c10934b145db7a1823b0))
+* **chat:** scope model session memory to the verified account ([01f15cb](https://github.com/rasagyavatsal/HomoeoLM-server/commit/01f15cb7f2b03850cf6254210d763d1428c0a012))
+* **executive:** keep combined modalities together and rank remedies by fit ([1a8d1de](https://github.com/rasagyavatsal/HomoeoLM-server/commit/1a8d1de3ae956a26c1e3507262a74abd8628b0d0))
+* **feedback:** accept ratings for chat ids up to the full length limit ([1cff36a](https://github.com/rasagyavatsal/HomoeoLM-server/commit/1cff36a6b943a7d8061532931b3e3576542eaec6))
+* **metrics:** count failed provider requests once ([d236602](https://github.com/rasagyavatsal/HomoeoLM-server/commit/d2366024a777766f24347985c52c37b0f6f768aa))
+* **metrics:** isolate provider usage across overlapping chats ([3b9fe86](https://github.com/rasagyavatsal/HomoeoLM-server/commit/3b9fe869e9f60f5be3a9e250a6e1e5010a258394))
+* **storage:** read chat messages and context in one Firestore transaction ([b1dfa6b](https://github.com/rasagyavatsal/HomoeoLM-server/commit/b1dfa6bfb513b33a6dc908b493ceefc071973a6e))
+
 ## [15.0.0](https://github.com/rasagyavatsal/HomoeoLM-server/compare/v14.0.1...v15.0.0) (2026-12-27)
 
 
